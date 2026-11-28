@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 11; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 12; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -26,7 +26,7 @@
     get(k, d) { try { const v = localStorage.getItem('tasmee:' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem('tasmee:' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
   };
-  const DEF = { strict: 'mid', font: 28, reciter: 'ar.alafasy', lang: 'ar-SA', goal: 150, hidden: false, theme: 'auto', engine: 'auto', server: '' };
+  const DEF = { strict: 'mid', strictBook: 'mid', font: 28, reciter: 'ar.alafasy', lang: 'ar-SA', goal: 150, hidden: false, theme: 'auto', engine: 'auto', server: '' };
   const STORED = store.get('settings', {});
   const S = Object.assign({}, DEF, STORED);
   // من كان على «ترتيل · الجهاز» افتراضياً (دون أن يختاره بنفسه) ينتقل إلى «تلقائي»
@@ -259,14 +259,21 @@
       r.lang = this.lang;
       r.interimResults = true;
       r.continuous = !IS_ANDROID; // أندرويد يكرّر النص في الوضع المستمر، فنعيد التشغيل بعد كل عبارة
-      r.maxAlternatives = 1;
+      r.maxAlternatives = this.choose ? 5 : 1; // عدة احتمالات لما سُمع، نختار أقربها إلى النص
       const done = new Set();
       r.onresult = (e) => {
         let interim = '';
         for (let i = e.resultIndex; i < e.results.length; i++) {
           const res = e.results[i];
-          const tx = res[0] ? res[0].transcript : '';
-          if (res.isFinal) { if (!done.has(i)) { done.add(i); this.onFinal(tx, res[0] ? res[0].confidence : undefined); } } else interim += tx + ' ';
+          let tx = res[0] ? res[0].transcript : '';
+          let conf = res[0] ? res[0].confidence : undefined;
+          if (res.isFinal && this.choose && res.length > 1) {
+            const alts = Array.from(res);
+            tx = this.choose(alts.map((a) => a.transcript)) || tx;
+            const pick = alts.find((a) => a.transcript === tx);
+            if (pick && pick !== res[0]) conf = Math.max(pick.confidence || 0, conf || 0);
+          }
+          if (res.isFinal) { if (!done.has(i)) { done.add(i); this.onFinal(tx, conf); } } else interim += tx + ' ';
         }
         this.onPartial(interim.trim());
       };
@@ -332,7 +339,11 @@
     return new A.ModelListener(Object.assign({ engine: e === 'ctc' ? A.CtcEngine : A.ServerEngine }, h));
   }
   // تعرّف المتصفح أقل دقة مع التلاوة، فنتساهل معه ما لم يختر المستخدم دقة بنفسه
-  const effStrict = (kind) => (S.strictChosen ? S.strict : engineFor(kind) === 'browser' ? 'low' : S.strict);
+  // الكتب لها دقّتها الخاصة (الافتراضي «متوسطة»)، والقرآن: ما اختاره المستخدم، أو متساهلة مع تعرّف المتصفح
+  const effStrict = (kind) => {
+    if (kind !== 'quran' && kind !== 'search') return S.strictBook || 'mid';
+    return S.strictChosen ? S.strict : engineFor(kind) === 'browser' ? 'low' : S.strict;
+  };
   const needsConsent = (kind) => {
     const e = engineFor(kind);
     return e === 'ctc' && !window.ASR.CtcEngine.ready && !S.ctcOk;
@@ -384,7 +395,8 @@
     stopListening(); stopAudio();
     const built = buildText(o.blocks);
     Object.assign(R, { kind: o.kind, ref: o.ref, title: o.title, sub: o.sub || '', lang: o.lang || 'ar-SA', t0: 0, sid: null, log: '', live: [], vcur: null, finished: false, extra: o.extra || {}, words: built.words, ayahs: built.ayahs });
-    R.sess = new M.Session(built.words, { strictness: effStrict(o.kind) });
+    // قبول فرق الألف وحده خاص بالرسم العثماني في القرآن؛ في الكتب «قال» و«قل» كلمتان مختلفتان
+    R.sess = new M.Session(built.words, { strictness: effStrict(o.kind), uthmani: o.kind === 'quran' });
     const box = $('#r-text');
     box.innerHTML = `<div class="page" dir="${o.dir || 'rtl'}">${built.html}</div>`;
     R.els = [];
@@ -518,6 +530,8 @@
     const L = makeListener(R.kind, {
       lang: R.lang, onFinal, onPartial, onError: micError,
       context: () => ({ words: R.words, ayahs: R.kind === 'quran' ? R.ayahs : [], pos: R.sess.pos, strict: effStrict(R.kind) }),
+      // تعرّف المتصفح: من بين احتمالاته نختار الأقرب إلى النص، إلا في الدقة الصارمة (نعتمد احتماله الأول كما هو)
+      choose: (alts) => (effStrict(R.kind) === 'high' || !R.sess ? alts[0] : R.sess.bestOf(alts)),
       onState: (st) => { if (R.listener === L || !R.listener) micState(st); },
       onStatus: (t) => { if (t && R.listener === L) { const h = $('#r-heard'); h.textContent = t; h.classList.remove('on'); } },
     });
@@ -1294,7 +1308,8 @@
     const seg = (k, opts, cls) => `<div class="seg ${cls || ''}" data-k="${k}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${S[k] === v}">${l}</button>`).join('')}</div>`;
     const opt = (list, cur) => list.map(([v, l]) => `<option value="${v}"${cur === v ? ' selected' : ''}>${l}</option>`).join('');
     openSheet(`<h3>الإعدادات</h3><div class="set">${accountBlock()}
-      <div class="field"><span>دقّة التصحيح <small>· المتساهلة تتجاوز عن أخطاء التعرّف الصوتي، والصارمة تدقّق أكثر${S.strictChosen ? '' : ' · تُضبط تلقائياً حسب المحرّك'}</small></span>${seg('strict', [['low', 'متساهلة'], ['mid', 'متوسطة'], ['high', 'صارمة']])}</div>
+      <div class="field"><span>دقّة تصحيح القرآن <small>· المتساهلة تتجاوز عن أخطاء التعرّف الصوتي، والصارمة تدقّق أكثر${S.strictChosen ? '' : ' · تُضبط تلقائياً حسب المحرّك'}</small></span>${seg('strict', [['low', 'متساهلة'], ['mid', 'متوسطة'], ['high', 'صارمة']])}</div>
+      <div class="field"><span>دقّة تصحيح الكتب <small>· المتساهلة تقبل اختلاف حرفين في الكلمة الطويلة، والمتوسطة حرفاً واحداً في الكلمة من أربعة أحرف فأكثر، والصارمة لا تقبل اختلاف حرف إلا في الكلمات الطويلة جداً</small></span>${seg('strictBook', [['low', 'متساهلة'], ['mid', 'متوسطة'], ['high', 'صارمة']])}</div>
       <label class="field"><span>حجم الخط: <b id="st-fv">${AR(S.font)}</b></span><input type="range" id="st-font" min="20" max="44" step="1" value="${S.font}"></label>
       <label class="field"><span>القارئ</span><select id="st-rec">${opt(RECITERS, S.reciter)}</select></label>
       <div class="field"><span>محرّك التعرّف على التلاوة</span>${seg('engine', [['auto', 'تلقائي'], ['ctc', 'المعلّم · على الجهاز'], ['browser', 'المتصفح · فوري'], ['server', 'خادم خاص']], 'two')}<div id="eng-panel" class="engpanel"></div></div>

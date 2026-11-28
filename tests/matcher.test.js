@@ -213,4 +213,20 @@ t('long text performance', () => {
   assert.ok(Date.now() - t0 < 2000, 'too slow');
 });
 
+t('n-best: يختار من احتمالات التعرّف أقربها إلى النص، ويفضّل الأول عند التساوي', () => {
+  const s = mk('الكلام هو اللفظ المركب المفيد بالوضع');
+  assert.strictEqual(s.bestOf(['الكلام هو اللحظ المركب المقيد بالوضع', 'الكلام هو اللفظ المركب المفيد بالوضع']), 'الكلام هو اللفظ المركب المفيد بالوضع');
+  assert.strictEqual(s.bestOf(['الكلام هو', 'الكلام هم']), 'الكلام هو');
+  assert.strictEqual(s.bestOf(['الكلام هو']), 'الكلام هو');
+});
+
+t('في الكتب لا يُقبل فرق الألف وحده (قال ≠ قل)، وفي القرآن يُقبل للرسم العثماني', () => {
+  const book = new M.Session(M.tokenize('قل هو الله أحد'), { strictness: 'mid', uthmani: false });
+  book.feed('قال هو الله أحد');
+  assert.strictEqual(book.state[0], 'err');
+  const quran = new M.Session(M.tokenize('قل هو الله أحد'), { strictness: 'mid' });
+  quran.feed('قال هو الله أحد');
+  assert.strictEqual(quran.state[0], 'ok');
+});
+
 console.log(`\n${pass} passed`);

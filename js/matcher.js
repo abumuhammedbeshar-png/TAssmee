@@ -72,11 +72,12 @@
   const noAlef = (s) => s.replace(/ا/g, '');
   const loose = (a, b) => { const x = noAlef(a); return x.length > 1 && x === noAlef(b); };
 
-  function sim(a, b) {
+  /** uth: قبول فرق الألف وحده (للرسم العثماني في القرآن). في الكتب يُعطَّل: «قال» و«قل» كلمتان مختلفتان */
+  function sim(a, b, uth = true) {
     if (a === b) return 1;
     if (!a || !b) return 0;
     const s = 1 - lev(a, b) / Math.max(a.length, b.length);
-    return s < 0.8 && loose(a, b) ? 0.8 : s;
+    return uth && s < 0.8 && loose(a, b) ? 0.8 : s;
   }
 
   const STRICTNESS = { low: 0.6, mid: 0.72, high: 0.86 };
@@ -88,7 +89,7 @@
    * محاذاة R (كلمات مسموعة) مع T (نافذة من النص تبدأ عند موضع القارئ).
    * بداية النافذة إلزامية، ونهايتها حرّة (لا يُحاسب على ما لم يصل إليه بعد).
    */
-  function align(R, T, thr) {
+  function align(R, T, thr, uth = true) {
     const n = R.length, m = T.length;
     const W = m + 1;
     const D = new Float64Array((n + 1) * W).fill(Infinity);
@@ -102,7 +103,7 @@
       D[at(i, 0)] = i * INS; B[at(i, 0)] = 2;
       for (let j = 1; j <= m; j++) {
         let best = Infinity, bk = 0, bs = 0;
-        const s = sim(R[i - 1], T[j - 1]);
+        const s = sim(R[i - 1], T[j - 1], uth);
         const c1 = D[at(i - 1, j - 1)] + (s >= thr ? (1 - s) * 0.5 : SUB);
         if (c1 < best) { best = c1; bk = s >= thr ? 1 : 4; bs = s; }
         const c2 = D[at(i - 1, j)] + INS;
@@ -111,8 +112,8 @@
         if (c3 < best) { best = c3; bk = 3; }
         if (j >= 2) { // كلمة مسموعة واحدة = كلمتان في النص (دمج)
           const cat = T[j - 2] + T[j - 1];
-          let s2 = sim(R[i - 1], cat);
-          const lz = thr <= 0.8 && loose(R[i - 1], cat);
+          let s2 = sim(R[i - 1], cat, uth);
+          const lz = uth && thr <= 0.8 && loose(R[i - 1], cat);
           if (lz) s2 = Math.max(s2, 0.8);
           if (s2 >= mthr || lz) {
             const c = D[at(i - 1, j - 2)] + 0.1 + (1 - s2) * 0.5;
@@ -121,8 +122,8 @@
         }
         if (i >= 2) { // كلمتان مسموعتان = كلمة واحدة في النص (فصل)
           const cat = R[i - 2] + R[i - 1];
-          let s3 = sim(cat, T[j - 1]);
-          const lz = thr <= 0.8 && loose(cat, T[j - 1]);
+          let s3 = sim(cat, T[j - 1], uth);
+          const lz = uth && thr <= 0.8 && loose(cat, T[j - 1]);
           if (lz) s3 = Math.max(s3, 0.8);
           if (s3 >= mthr || lz) {
             const c = D[at(i - 2, j - 1)] + 0.1 + (1 - s3) * 0.5;
@@ -131,7 +132,7 @@
         }
         if (j >= 3) { // كلمة مسموعة = ثلاث قطع في النص (نصوص PDF المقطّعة)
           const cat3 = T[j - 3] + T[j - 2] + T[j - 1];
-          const s4 = sim(R[i - 1], cat3);
+          const s4 = sim(R[i - 1], cat3, uth);
           if (s4 >= mthr) {
             const c = D[at(i - 1, j - 3)] + 0.15 + (1 - s4) * 0.5;
             if (c < best) { best = c; bk = 7; bs = s4; }
@@ -178,6 +179,7 @@
       this.start = 0;
       this.trail = [];
       this.setStrictness((opts && opts.strictness) || 'mid');
+      this.lz = !(opts && opts.uthmani === false);
     }
     setStrictness(k) { this.thr = STRICTNESS[k] || STRICTNESS.mid; }
     get done() { return this.pos >= this.N; }
@@ -202,7 +204,7 @@
       if (this.done) return [];
       const R = words(text);
       if (!R.length) return [];
-      const { ops } = align(R, this._window(R.length), this.thr);
+      const { ops } = align(R, this._window(R.length), this.thr, this.lz);
       const out = [];
       for (const o of ops) if (o.type === 'M') for (const t of o.t) out.push(this.pos + t);
       return out;
@@ -220,7 +222,7 @@
       if (!R.length) return { changed: [], jumped: false };
       let base = this.pos;
       let ops = [], end = 0;
-      if (!this.done) ({ ops, end } = align(R, this._window(R.length), this.thr));
+      if (!this.done) ({ ops, end } = align(R, this._window(R.length), this.thr, this.lz));
       let jumped = false;
       const changed = [];
 
@@ -300,13 +302,37 @@
       return { changed, jumped: !!(res && res.jumped) };
     }
 
+    /**
+     * من بين احتمالات التعرّف على العبارة نفسها (n-best) نختار الأقرب إلى النص المتوقَّع:
+     * كثيراً ما يكون الاحتمال الأول خطأً في السماع والصحيحُ ثانياً. الأول يُفضَّل عند التساوي.
+     */
+    bestOf(texts) {
+      const list = (texts || []).filter((t) => t && words(t).length);
+      if (list.length < 2 || this.done) return list[0] || '';
+      let best = list[0], bestScore = -Infinity;
+      for (const t of list) {
+        const R = words(t);
+        const T = this._window(R.length);
+        const { ops } = align(R, T, this.thr, this.lz);
+        let sc = 0;
+        for (const o of ops) {
+          // المطابقة تُحسب بدرجة التشابه لا بمجرد تجاوز الحدّ: «اللفظ» أقرب إلى «اللفظ» من «اللحظ»
+          if (o.type === 'M') sc += o.t.length * sim(o.r.map((i) => R[i]).join(''), o.t.map((j) => T[j]).join(''), this.lz);
+          else if (o.type === 'S' || o.type === 'D') sc -= 1;
+          else if (o.type === 'I') sc -= 0.5;
+        }
+        if (sc > bestScore + 1e-9) { bestScore = sc; best = t; }
+      }
+      return best;
+    }
+
     _find(R, from, to, last, min) {
       const need = Math.max(min || 3, Math.ceil(R.length * 0.7));
       let found = null;
       for (let k = from; k < to; k++) {
-        if (sim(R[0], this.T[k]) < this.thr && sim(R[1], this.T[k]) < this.thr) continue;
+        if (sim(R[0], this.T[k], this.lz) < this.thr && sim(R[1], this.T[k], this.lz) < this.thr) continue;
         const T = this.T.slice(k, Math.min(this.N, k + R.length * 2 + 8));
-        const a = align(R, T, this.thr);
+        const a = align(R, T, this.thr, this.lz);
         const first = a.ops.find((o) => o.type !== 'I');
         const n = first && first.type === 'M' && first.t[0] === 0 ? countM(a.ops) : 0;
         // الأكثر تطابقاً؛ وعند التساوي: الأقرب إلى المؤشر
