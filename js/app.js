@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 10; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 11; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -1160,18 +1160,71 @@
   function openPaste() {
     openSheet(`<h3>الصق نصاً للتسميع</h3>
       <div class="set">
-        <label class="field"><span>العنوان</span><input type="text" id="p-name" placeholder="مثال: متن الأجرومية"></label>
+        <label class="field"><span>العنوان <small>· اختياري، ويمكن تغييره لاحقاً</small></span><input type="text" id="p-name" dir="auto" maxlength="120" placeholder="مثال: متن الأجرومية"></label>
         <label class="field"><span>النص</span><textarea id="p-text" rows="8" dir="auto" placeholder="الصق هنا النص الذي تحفظه"></textarea></label>
       </div>
       <div class="row"><button class="btn primary" id="p-save">حفظ وفتح</button></div>`);
     $('#p-save').onclick = async () => {
       const text = cleanText($('#p-text').value);
-      const name = $('#p-name').value.trim() || 'نص ملصق';
+      const name = $('#p-name').value.trim() || titleFrom(text) || 'نص ملصق';
       if (M.words(text).length < 2) { toast('النص قصير جداً'); return; }
       closeSheet();
       await addTextBook(name, text);
     };
   }
+  /* ================= مشاركة التطبيق ================= */
+  const SHARE_TEXT = 'تسميع: تطبيق مجاني لمراجعة حفظ القرآن الكريم بصوتك، يتابعك كلمةً كلمة وينبّهك إلى الخطأ، ويمكنك تسميع أي كتاب أو نص تحفظه.';
+  async function shareApp() {
+    const url = new URL('./', location.href).href;
+    // قائمة المشاركة في الجوال (واتساب، تيليجرام…)، وإلا نعرض الرابط ليُنسخ
+    if (navigator.share) {
+      try { await navigator.share({ title: 'تسميع', text: SHARE_TEXT, url }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    const msg = SHARE_TEXT + '\n' + url;
+    openSheet(`<h3>شارك التطبيق</h3>
+      <p>${esc(SHARE_TEXT)}</p>
+      <label class="field"><span>الرابط</span><input type="text" id="sh-url" dir="ltr" readonly value="${esc(url)}"></label>
+      <div class="row">
+        <button class="btn primary" id="sh-copy">انسخ الرابط</button>
+        <a class="btn ghost" href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">واتساب</a>
+        <a class="btn ghost" href="https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(SHARE_TEXT)}" target="_blank" rel="noopener">تيليجرام</a>
+      </div>`);
+    $('#sh-copy').onclick = async () => {
+      try { await navigator.clipboard.writeText(msg); toast('نُسخ الرابط، الصقه حيث تريد'); }
+      catch (e) { const i = $('#sh-url'); i.focus(); i.select(); toast('حدّد الرابط وانسخه'); }
+    };
+  }
+
+  /* ================= عنوان الكتاب ================= */
+  // عنوان افتراضي للنص الملصق: أول كلماته
+  function titleFrom(text) {
+    const first = String(text || '').split('\n').map((l) => l.trim()).find((l) => M.words(l).length) || '';
+    const ws = first.split(/\s+/).filter(Boolean);
+    return ws.slice(0, 6).join(' ') + (ws.length > 6 ? '…' : '');
+  }
+  function renameBook() {
+    const b = BV.book;
+    if (!b) return;
+    openSheet(`<h3>عنوان الكتاب</h3>
+      <label class="field"><span>العنوان</span><input type="text" id="rn-name" dir="auto" maxlength="120" value="${esc(b.name)}"></label>
+      <div class="row"><button class="btn primary" id="rn-ok">حفظ</button><button class="btn ghost" id="rn-no">إلغاء</button></div>`);
+    const inp = $('#rn-name');
+    inp.focus(); inp.select();
+    const save = async () => {
+      const name = inp.value.trim();
+      if (!name) { toast('اكتب عنواناً'); return; }
+      b.name = name;
+      await DB.put('books', b.id, b);
+      $('#bv-title').textContent = name;
+      const r = lastSession();
+      if (r && r.ref === b.id) { r.title = name; store.set('session', r); renderContinue(); }
+      closeSheet(); renderBooks(); toast('غُيّر العنوان');
+    };
+    $('#rn-ok').onclick = save;
+    inp.onkeydown = (e) => { if (e.key === 'Enter') save(); };
+    $('#rn-no').onclick = closeSheet;
+  }
+
   function confirmSheet(title, text, okLabel, onOk) {
     openSheet(`<h3>${esc(title)}</h3><p>${esc(text)}</p><div class="row"><button class="btn danger" id="cf-ok">${esc(okLabel)}</button><button class="btn ghost" id="cf-no">إلغاء</button></div>`);
     $('#cf-ok').onclick = () => { closeSheet(); onOk(); };
@@ -1251,6 +1304,7 @@
       <div class="field"><span>إصدار التطبيق: <b>${AR(BUILD)}</b></span>
         <button class="btn ghost sm" type="button" id="st-upd"><svg><use href="#i-redo"/></svg>تحقّق من وجود تحديث</button>
         <small>يجلب أحدث نسخة من الموقع ويعيد تشغيل التطبيق. لا يحذف كتبك ولا تقدّمك.</small></div>
+      <button class="btn ghost" type="button" data-act="share"><svg><use href="#i-share"/></svg>شارك التطبيق مع غيرك</button>
       <button class="btn danger" id="st-wipe"><svg><use href="#i-trash"/></svg>مسح كل البيانات المحفوظة</button>
       <p class="note">نص المصحف من مشروع «تنزيل» (tanzil.net) دون تعديل، عبر خدمة AlQuran.cloud، والتلاوات من خدمة Islamic Network. الكتب التي ترفعها تبقى على جهازك ولا تُرسل إلى أي خادم.</p>
     </div>`);
@@ -1595,6 +1649,7 @@
         else if (act === 'vsearch') openVoiceSearch();
         else if (act === 'go-books') go('books');
         else if (act === 'paste') openPaste();
+        else if (act === 'share') shareApp();
         else if (act === 'txt') $('#txt-in').click();
         else if (act === 'admin') openAdmin();
         else if (act === 'logout') doLogout();
@@ -1643,6 +1698,8 @@
       $('#bv-editwrap').hidden = true; $('#bv-preview').hidden = false;
       renderBV(); toast('حُفظ نص الصفحة');
     };
+    $('#bv-rename').onclick = renameBook;
+    $('#bv-title').onclick = renameBook;
     $('#bv-del').onclick = () => confirmSheet('حذف الكتاب؟', `سيُحذف «${BV.book.name}» من جهازك.`, 'احذف', async () => {
       const id = BV.book.id;
       await DB.del('books', id); await DB.del('pdfs', id);
