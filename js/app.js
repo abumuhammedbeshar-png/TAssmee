@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 12; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 13; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -26,7 +26,7 @@
     get(k, d) { try { const v = localStorage.getItem('tasmee:' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem('tasmee:' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
   };
-  const DEF = { strict: 'mid', strictBook: 'mid', font: 28, reciter: 'ar.alafasy', lang: 'ar-SA', goal: 150, hidden: false, theme: 'auto', engine: 'auto', server: '' };
+  const DEF = { strict: 'mid', strictBook: 'mid', font: 28, reciter: 'ar.alafasy', lang: 'ar-SA', goal: 150, hidden: false, theme: 'auto', engine: 'auto', server: '', onErr: 'stop', errAlert: 'both' };
   const STORED = store.get('settings', {});
   const S = Object.assign({}, DEF, STORED);
   // من كان على «ترتيل · الجهاز» افتراضياً (دون أن يختاره بنفسه) ينتقل إلى «تلقائي»
@@ -40,7 +40,7 @@
     r.style.setProperty('--fs', S.font + 'px');
     const hero = getComputedStyle(r).getPropertyValue('--hero').trim();
     if (hero) $('meta[name=theme-color]').setAttribute('content', hero);
-    if (R.sess) R.sess.setStrictness(effStrict(R.kind));
+    if (R.sess) { R.sess.setStrictness(effStrict(R.kind)); setStopMode(); }
     syncEngines();
   }
   function syncEngines() {
@@ -251,6 +251,7 @@
       return true;
     }
     _spawn() {
+      if (this.onPhraseEnd) this.onPhraseEnd();
       const now = Date.now();
       this.starts = this.starts.filter((t) => now - t < 8000);
       this.starts.push(now);
@@ -396,7 +397,7 @@
     const built = buildText(o.blocks);
     Object.assign(R, { kind: o.kind, ref: o.ref, title: o.title, sub: o.sub || '', lang: o.lang || 'ar-SA', t0: 0, sid: null, log: '', live: [], vcur: null, finished: false, extra: o.extra || {}, words: built.words, ayahs: built.ayahs });
     // قبول فرق الألف وحده خاص بالرسم العثماني في القرآن؛ في الكتب «قال» و«قل» كلمتان مختلفتان
-    R.sess = new M.Session(built.words, { strictness: effStrict(o.kind), uthmani: o.kind === 'quran' });
+    R.sess = new M.Session(built.words, { strictness: effStrict(o.kind), uthmani: o.kind === 'quran', stop: S.onErr !== 'go' });
     const box = $('#r-text');
     box.innerHTML = `<div class="page" dir="${o.dir || 'rtl'}">${built.html}</div>`;
     R.els = [];
@@ -445,8 +446,10 @@
     const el = R.els[i];
     if (!el) return;
     const s = R.sess.state[i];
-    el.className = 'w s-' + s + (i === (R.vcur != null ? R.vcur : R.sess.pos) ? ' cur' : '') + (R.live.includes(i) ? ' live' : '');
-    if (s === 'err') el.title = R.sess.heard[i] ? 'سمعتُ: ' + R.sess.heard[i] : 'لم تُقرأ';
+    const fixed = s === 'err' && R.sess.fixed.has(i);
+    const wait = s === 'err' && !fixed && R.sess.stop && i === R.sess.pos;
+    el.className = 'w s-' + s + (i === (R.vcur != null ? R.vcur : R.sess.pos) ? ' cur' : '') + (R.live.includes(i) ? ' live' : '') + (wait ? ' wait' : '') + (fixed ? ' fixed' : '');
+    if (s === 'err') el.title = (fixed ? 'أخطأت ثم صحّحت · ' : '') + (R.sess.heard[i] ? 'سمعتُ: ' + R.sess.heard[i] : 'لم تُقرأ');
     else if (el.title) el.removeAttribute('title');
   }
   function paintAll() { for (let i = 0; i < R.els.length; i++) paint(i); R.prevCur = R.sess.pos; }
@@ -484,33 +487,106 @@
   }
   function logHeard(text, final) {
     const h = $('#r-heard');
+    if (!final && R.holdBar && Date.now() < R.holdBar) return; // نُبقي «أحسنت» ظاهرة لحظة
     if (final) R.log = (R.log + ' ' + text).trim().slice(-300);
     const show = (R.log + ' ' + (final ? '' : text)).trim();
     if (!show) return;
     h.textContent = show.length > 70 ? '… ' + show.slice(-70) : show;
     h.classList.add('on');
+    h.classList.remove('bad', 'good');
   }
 
   function onFinal(text, conf) {
     if (!R.sess || !text) return;
     // محرّك «المعلّم» يعيد حكماً جاهزاً على الكلمات بدل نصّ
     const judged = typeof text === 'object';
-    logHeard(judged ? text.text || '' : text, true);
+    if (!R.sess.stop) logHeard(judged ? text.text || '' : text, true);
     setLive([]);
-    const { changed, jumped } = judged ? R.sess.apply(text) : R.sess.feed(text, { conf });
+    const res = judged ? R.sess.apply(text) : R.sess.feed(text, { conf });
+    const { changed, jumped } = res;
     for (const i of changed) paint(i);
     moveCur(); updateStats(); saveResume();
     if (jumped) toast('تابعناك من الموضع الذي تقرأ منه');
-    if (changed.some((i) => R.sess.state[i] === 'err')) buzz(70);
+    if (R.sess.stop) stopFeedback(res, judged ? text.text || '' : text);
+    else if (changed.some((i) => R.sess.state[i] === 'err')) buzz(70);
     scrollToCur();
     // لا ننهي تلقائياً إن وصلنا للنهاية بقفزة؛ قد يعود القارئ إلى ما تخطّاه
     if (R.sess.done && !jumped) { stopListening(); setTimeout(finish, 350); }
   }
   function onPartial(text) {
     if (!R.sess) return;
-    if (text && typeof text === 'object') { if (text.text) logHeard(text.text, false); setLive(text.preview || []); return; }
+    const obj = text && typeof text === 'object';
+    if (R.sess.stop && text) {
+      // وضع التوقف: ننبّه إلى الخطأ أثناء القراءة، فور أن يتجاوزه القارئ، دون انتظار الوقفة
+      const res = obj ? R.sess.applyInterim(text) : R.sess.checkInterim(text);
+      if (res) {
+        for (const i of res.changed) paint(i);
+        moveCur(); updateStats(); saveResume();
+        stopFeedback(res, obj ? text.text || '' : text);
+        scrollToCur();
+        if (R.sess.done && !res.jumped) { stopListening(); setTimeout(finish, 350); return; }
+      }
+      if (res && res.error != null) { setLive([]); return; }
+      if (!R.sess.waiting) { if (obj) { if (text.text) logHeard(text.text, false); } else logHeard(text, false); }
+      setLive(obj ? (R.sess.waiting ? [] : (text.preview || []).filter((i) => i >= R.sess.pos)) : R.sess.preview(text));
+      return;
+    }
+    if (obj) { if (text.text) logHeard(text.text, false); setLive(text.preview || []); return; }
     if (text) logHeard(text, false);
     setLive(text ? R.sess.preview(text) : []);
+  }
+
+  /* ---------- وضع «التوقف عند الخطأ»: تنبيه فوري، ولا تقدّم حتى التصحيح ---------- */
+  function setStopMode() {
+    const on = S.onErr !== 'go';
+    if (!R.sess || R.sess.stop === on) return;
+    R.sess.stop = on;
+    R.sess.endPhrase();
+    paintAll();
+  }
+  let beepCtx = null;
+  function beep() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      beepCtx = beepCtx || new AC();
+      if (beepCtx.state === 'suspended') beepCtx.resume();
+      const t = beepCtx.currentTime, o = beepCtx.createOscillator(), g = beepCtx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(620, t);
+      o.frequency.exponentialRampToValueAtTime(330, t + 0.16);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.12, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+      o.connect(g).connect(beepCtx.destination);
+      o.start(t); o.stop(t + 0.22);
+    } catch (e) { /* ignore */ }
+  }
+  function heardBar(html, cls) {
+    const h = $('#r-heard');
+    h.innerHTML = html;
+    h.classList.add('on');
+    h.classList.remove('bad', 'good');
+    if (cls) h.classList.add(cls);
+  }
+  function stopFeedback(res, said) {
+    if (!res) return;
+    if (res.error != null) {
+      // نُبّه إليه أثناء العبارة نفسها: يبقى التنبيه الأول كما هو
+      if (res.quiet) { R.log = ''; return; }
+      buzz(res.again ? [60, 50, 60] : [90, 60, 90]);
+      if (S.errAlert !== 'vib') beep();
+      const heard = res.heard ? ` · سمعتُ: «${esc(res.heard)}»` : ' · لم أسمعها';
+      heardBar(res.again
+        ? `<b>✗ ما زلت عند الكلمة المظلّلة</b>${heard}<br><small>أعد قراءتها صحيحةً لتتابع، أو اضغط زر التلقين</small>`
+        : `<b>✗ أخطأت هنا</b>${heard}<br><small>أعد قراءة الكلمة المظلّلة صحيحةً لتتابع</small>`, 'bad');
+      R.log = '';
+      return;
+    }
+    if (res.corrected && res.corrected.length) { buzz(25); heardBar('<b>✓ أحسنت، صحّحتها</b> · تابع القراءة', 'good'); R.log = ''; R.holdBar = Date.now() + 1500; return; }
+    if (res.unclear) { heardBar(`<b>لم أتبيّن قراءتك هنا</b><br><small>أعد من الكلمة المؤشَّر عليها بوضوح</small>`); R.log = ''; return; }
+    if (res.revoked != null) { heardBar('تابع القراءة', 'good'); R.log = ''; return; }
+    if (said && !R.sess.waiting) { $('#r-heard').classList.remove('bad', 'good'); logHeard(said, true); }
   }
   function micState(st) {
     const on = st === 'listening', busy = st === 'loading';
@@ -519,7 +595,7 @@
     b.classList.toggle('busy', busy);
     b.setAttribute('aria-label', on ? 'أوقف الاستماع' : busy ? 'إلغاء' : 'ابدأ التسميع');
     $('use', b).setAttribute('href', on || busy ? '#i-stop' : '#i-mic');
-    if (on && !R.log) { const h = $('#r-heard'); h.textContent = engineFor(R.kind) === 'browser' ? 'أستمع إليك…' : 'أستمع إليك… يظهر التصحيح بعد كل وقفة قصيرة'; h.classList.remove('on'); }
+    if (on && !R.log && !$('#r-heard').classList.contains('bad')) { const h = $('#r-heard'); h.textContent = engineFor(R.kind) === 'browser' ? 'أستمع إليك…' : 'أستمع إليك… يظهر التصحيح بعد كل وقفة قصيرة'; h.classList.remove('on'); }
     if (!on && R.live.length) setLive([]);
   }
   function startListening() {
@@ -529,11 +605,17 @@
     stopAudio();
     const L = makeListener(R.kind, {
       lang: R.lang, onFinal, onPartial, onError: micError,
-      context: () => ({ words: R.words, ayahs: R.kind === 'quran' ? R.ayahs : [], pos: R.sess.pos, strict: effStrict(R.kind) }),
+      context: () => ({ words: R.words, ayahs: R.kind === 'quran' ? R.ayahs : [], pos: R.sess.pos, strict: effStrict(R.kind), stop: R.sess.stop }),
+      onPhraseEnd: () => { if (R.sess) R.sess.endPhrase(); },
       // تعرّف المتصفح: من بين احتمالاته نختار الأقرب إلى النص، إلا في الدقة الصارمة (نعتمد احتماله الأول كما هو)
       choose: (alts) => (effStrict(R.kind) === 'high' || !R.sess ? alts[0] : R.sess.bestOf(alts)),
       onState: (st) => { if (R.listener === L || !R.listener) micState(st); },
-      onStatus: (t) => { if (t && R.listener === L) { const h = $('#r-heard'); h.textContent = t; h.classList.remove('on'); } },
+      onStatus: (t) => {
+        if (!t || R.listener !== L) return;
+        const h = $('#r-heard');
+        if (R.sess && R.sess.waiting && h.classList.contains('bad')) return; // لا نخفي تنبيه الخطأ
+        h.textContent = t; h.classList.remove('on', 'bad', 'good');
+      },
     });
     if (!L) {
       $('#r-type').hidden = false; $('#r-typein').focus();
@@ -564,9 +646,12 @@
 
   function hint() {
     if (!R.sess) return;
+    const wasWaiting = R.sess.waiting;
     const g = R.sess.hint();
     if (g < 0) return;
+    R.sess.endPhrase();
     paint(g); moveCur(); updateStats(); scrollToCur(); saveResume();
+    if (wasWaiting) heardBar('الكلمة: <b>' + esc(R.words[g].disp || R.words[g]) + '</b> · تابع من بعدها');
     if (R.sess.done) setTimeout(finish, 350);
   }
   function resetReader() {
@@ -1310,6 +1395,8 @@
     openSheet(`<h3>الإعدادات</h3><div class="set">${accountBlock()}
       <div class="field"><span>دقّة تصحيح القرآن <small>· المتساهلة تتجاوز عن أخطاء التعرّف الصوتي، والصارمة تدقّق أكثر${S.strictChosen ? '' : ' · تُضبط تلقائياً حسب المحرّك'}</small></span>${seg('strict', [['low', 'متساهلة'], ['mid', 'متوسطة'], ['high', 'صارمة']])}</div>
       <div class="field"><span>دقّة تصحيح الكتب <small>· المتساهلة تقبل اختلاف حرفين في الكلمة الطويلة، والمتوسطة حرفاً واحداً في الكلمة من أربعة أحرف فأكثر، والصارمة لا تقبل اختلاف حرف إلا في الكلمات الطويلة جداً</small></span>${seg('strictBook', [['low', 'متساهلة'], ['mid', 'متوسطة'], ['high', 'صارمة']])}</div>
+      <div class="field"><span>عند الخطأ <small>· «توقّف» ينبّهك فور الخطأ ولا يتقدّم حتى تعيد الكلمة صحيحة، كما يفعل المعلّم. «تابع» يسجّل الخطأ ويكمل معك</small></span>${seg('onErr', [['stop', 'توقّف حتى أصحّح'], ['go', 'تابع وسجّل الخطأ']])}</div>
+      <div class="field"><span>تنبيه الخطأ</span>${seg('errAlert', [['both', 'صوت واهتزاز'], ['vib', 'اهتزاز فقط']])}</div>
       <label class="field"><span>حجم الخط: <b id="st-fv">${AR(S.font)}</b></span><input type="range" id="st-font" min="20" max="44" step="1" value="${S.font}"></label>
       <label class="field"><span>القارئ</span><select id="st-rec">${opt(RECITERS, S.reciter)}</select></label>
       <div class="field"><span>محرّك التعرّف على التلاوة</span>${seg('engine', [['auto', 'تلقائي'], ['ctc', 'المعلّم · على الجهاز'], ['browser', 'المتصفح · فوري'], ['server', 'خادم خاص']], 'two')}<div id="eng-panel" class="engpanel"></div></div>
@@ -1805,7 +1892,7 @@
         setTimeout(check, 3000);
       }).catch(() => {}));
     }
-    window.__tasmee = { R, S, DB, loadPdfjs, renderPage, flipText, looksReversed, Cloud: window.Cloud };
+    window.__tasmee = { R, S, DB, loadPdfjs, renderPage, flipText, looksReversed, Cloud: window.Cloud, onPartial, onFinal };
   }
   init();
 })();

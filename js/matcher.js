@@ -81,6 +81,8 @@
   }
 
   const STRICTNESS = { low: 0.6, mid: 0.72, high: 0.86 };
+  // كلمات تردّد لا تُعدّ قراءة (بعد التطبيع)
+  const FILLERS = new Set(['اه', 'ام', 'امم', 'مم', 'ممم', 'اا', 'اي', 'ايه', 'اوه', 'اها', 'ها', 'هم', 'يعني', 'um', 'uh', 'hmm', 'ah', 'eh']);
   const INS = 1.0;   // كلمة زائدة سُمعت (تكرار/ضوضاء) — تُتجاهل
   const DEL = 1.0;   // كلمة متوقعة لم تُقرأ
   const SUB = 1.05;  // كلمة خاطئة مكان كلمة متوقعة
@@ -180,9 +182,17 @@
       this.trail = [];
       this.setStrictness((opts && opts.strictness) || 'mid');
       this.lz = !(opts && opts.uthmani === false);
+      // وضع «التوقف عند الخطأ»: يُنبَّه القارئ فوراً، ولا يتقدّم حتى يصحّح الكلمة
+      this.stop = !!(opts && opts.stop);
+      this.fixed = new Set(); // كلمات أخطأ فيها ثم صحّحها
+      this.lastInterimErr = -1; // خطأ نُبّه إليه من نتيجة مؤقتة في العبارة الجارية
+      this.cut = null;          // كلمات العبارة الجارية التي اعتُمدت من نتيجة مؤقتة
+      this.cutErr = -1;         // موضع الكلمة الخاطئة فيها
     }
     setStrictness(k) { this.thr = STRICTNESS[k] || STRICTNESS.mid; }
     get done() { return this.pos >= this.N; }
+    /** هل ننتظر من القارئ تصحيح الكلمة التي عند المؤشر؟ */
+    get waiting() { return this.stop && this.pos < this.N && this.state[this.pos] === 'err' && !this.fixed.has(this.pos); }
 
     setPos(i) {
       this.pos = Math.max(0, Math.min(this.N, i | 0));
@@ -194,6 +204,8 @@
     reset(from) {
       this.state.fill('p'); this.heard.fill('');
       this.trail = [];
+      this.fixed.clear();
+      this.lastInterimErr = -1; this.cut = null; this.cutErr = -1;
       this.pos = this.start = Math.max(0, Math.min(this.N, from | 0));
     }
 
@@ -202,7 +214,17 @@
     /** معاينة بلا حفظ: الكلمات التي يبدو أنها قُرئت صحيحة الآن (لنتائج التعرّف المؤقتة) */
     preview(text) {
       if (this.done) return [];
-      const R = words(text);
+      let R = words(text);
+      // وضع التوقف: ما اعتُمد من العبارة الجارية لا يُعاد، والمؤشر لا يتجاوز كلمة تنتظر التصحيح
+      if (this.stop) {
+        if (this.cut) { let k = 0; while (k < this.cut.length && k < R.length && R[k] === this.cut[k]) k++; R = R.slice(k); }
+        if (this.waiting) {
+          const { ops } = align(R, this._window(R.length), this.thr, this.lz);
+          const f = ops.find((o) => o.type !== 'I');
+          if (!(f && f.type === 'M' && f.t[0] === 0)) return [];
+          return f.t.map((t) => this.pos + t);
+        }
+      }
       if (!R.length) return [];
       const { ops } = align(R, this._window(R.length), this.thr, this.lz);
       const out = [];
@@ -217,6 +239,7 @@
      */
     feed(text, opts) {
       opts = opts || {};
+      if (this.stop) return this._feedStop(text, opts) || { changed: [], jumped: false };
       const toks = tokenize(text);
       const R = toks.map((t) => t.n);
       if (!R.length) return { changed: [], jumped: false };
@@ -278,12 +301,211 @@
       return { changed, jumped };
     }
 
+    /* ---------- وضع «التوقف عند الخطأ» ---------- */
+
+    /** يعتمد كلمة صحيحة (أو تصحيح كلمة أخطأ فيها) ويتقدّم بعدها */
+    _okAt(g, changed, corrected) {
+      const s = this.state[g];
+      if (s === 'err' && !this.fixed.has(g)) { this.fixed.add(g); changed.push(g); corrected.push(g); }
+      else if (s === 'p' || s === 'skip') { this.state[g] = 'ok'; changed.push(g); }
+      if (g >= this.pos) this.pos = g + 1;
+    }
+    /** يسجّل الخطأ ويوقف القارئ عنده */
+    _errAt(g, heard, changed) {
+      const s = this.state[g];
+      if (s === 'p' || s === 'skip') { this.state[g] = 'err'; changed.push(g); }
+      if (heard) this.heard[g] = heard;
+      this.pos = g;
+      this.trail = [];
+    }
+
+    /** كلمة زائدة لا تُعدّ محاولة للكلمة المنتظرة: تردّد («آه»…) أو إعادة لما قُرئ قبلها */
+    _noise(n) {
+      if (!n || n.length <= 1 || FILLERS.has(n)) return true;
+      for (let k = Math.max(0, this.pos - 6); k < this.pos; k++) if (sim(n, this.T[k], this.lz) >= this.thr) return true;
+      return false;
+    }
+
+    /**
+     * عبارة في وضع التوقف: نعتمد الصحيح حتى أول خطأ، ثم نتوقف عنده وننبّه.
+     * opts.interim: نتيجة مؤقتة (القارئ ما زال يقرأ) — نحكم فقط إن تجاوز القارئ الخطأ فعلاً
+     * (تلته كلمة مطابقة)، أو صحّح الكلمة المنتظرة وتابع. يعيد null إن لم يكن هناك ما يُعتمد بعد.
+     * النتيجة: {changed, corrected, jumped, error?, heard?, again?, quiet?, unclear?, at?, revoked?}
+     *  again: لم يصحّح الكلمة المنتظرة بعد · quiet: نُبّه إليها أثناء العبارة نفسها فلا داعي لتنبيه ثانٍ
+     */
+    _feedStop(text, opts) {
+      opts = opts || {};
+      const interim = !!opts.interim;
+      const all = tokenize(text);
+      const quietErr = this.lastInterimErr, cut = this.cut, cutErr = this.cutErr;
+      if (!interim) { this.lastInterimErr = -1; this.cut = null; this.cutErr = -1; }
+      // ما اعتُمد من هذه العبارة في نتيجة مؤقتة سابقة لا يُعاد تقييمه: نبدأ بعده
+      let skip = 0;
+      if (cut) while (skip < cut.length && skip < all.length && all[skip].n === cut[skip]) skip++;
+      const toks = skip ? all.slice(skip) : all;
+      const R = toks.map((t) => t.n);
+      if (!R.length || this.done) return null;
+      const waiting = this.waiting, pos0 = this.pos;
+      // الكلمة التي خُطّئ فيها من نتيجة مؤقتة تغيّرت في النص النهائي (خلل عابر في السماع)
+      const revised = cutErr >= 0 && skip <= cutErr;
+      const consume = (ri) => { if (interim && ri >= 0) this.cut = all.slice(0, skip + ri + 1).map((t) => t.n); };
+      let base = this.pos;
+      let { ops } = align(R, this._window(R.length), this.thr, this.lz);
+      let jumped = false;
+      const changed = [], corrected = [];
+      const out = (x) => Object.assign({ changed, jumped, corrected }, x);
+
+      if (!interim && !waiting && countM(ops) === 0 && R.length >= 3) {
+        // القارئ في موضع آخر (ولا ننتظر منه تصحيحاً): نتابعه كما في الوضع العادي
+        const j = this._find(R, this.pos + 1, Math.min(this.N, this.pos + 800), false, 4) ||
+          this._find(R, Math.max(0, this.pos - 1500), this.pos, true, 3);
+        if (j) {
+          for (let k = this.pos; k < j.at; k++) if (this.state[k] === 'p') { this.state[k] = 'skip'; changed.push(k); }
+          base = j.at; ops = j.ops; jumped = true;
+          this.pos = j.at;
+        }
+      }
+
+      let mN = 0, badN = 0;
+      for (const o of ops) { if (o.type === 'M') mN += o.t.length; else if (o.type === 'S' || o.type === 'D') badN++; }
+      const lowConf = opts.conf != null && opts.conf > 0 && opts.conf < 0.55;
+      const soft = lowConf || (badN >= 2 && mN / (mN + badN) < 0.5);
+      if (interim && soft) return null;
+
+      // في النتيجة المؤقتة آخر كلمة غير مستقرة: الخطأ يتأكد بكلمة مطابقة بعده
+      // (والكلمة الساقطة تحتاج كلمتين بعدها أو كلمة ليست الأخيرة)
+      const confirmed = (k) => {
+        let n = 0, notLast = false;
+        for (let q = k + 1; q < ops.length; q++) if (ops[q].type === 'M') { n += ops[q].r.length; if (ops[q].r.some((i) => i < R.length - 1)) notLast = true; }
+        return ops[k].type === 'S' ? n >= 1 : n >= 2 || notLast;
+      };
+      if (interim) {
+        const first = ops.findIndex((o) => o.type !== 'I');
+        if (first < 0) return null;
+        if (waiting) {
+          // التصحيح: الكلمة المنتظرة ثم كلمة بعدها
+          const o = ops[first];
+          if (!(o.type === 'M' && o.t[0] === 0)) return null;
+          if (!(o.t.length > 1 || ops.slice(first + 1).some((x) => x.type === 'M'))) return null;
+        } else {
+          const e = ops.findIndex((o) => o.type === 'S' || o.type === 'D');
+          if (e < 0 || !confirmed(e)) return null;
+        }
+      }
+
+      let lastR = -1;
+      for (let k = 0; k < ops.length; k++) {
+        const o = ops[k];
+        if (o.type === 'I') continue;
+        if (o.type === 'M') { for (const t of o.t) this._okAt(base + t, changed, corrected); lastR = Math.max(lastR, ...o.r); continue; }
+        // أول خطأ (كلمة مختلفة أو ساقطة): نتوقف عنده
+        const g = base + o.t[0];
+        if (this.fixed.has(g)) { if (g >= this.pos) this.pos = g + 1; continue; }
+        if (interim && !confirmed(k)) break; // لم يتأكد بعد: نكتفي بما قبله
+        if (soft) { this.pos = g; this.trail = []; return out({ unclear: true, at: g }); }
+        const again = waiting && g === pos0;
+        this._errAt(g, o.type === 'S' ? o.r.map((i) => toks[i].disp).join(' ') : '', changed);
+        if (interim) {
+          this.lastInterimErr = g;
+          if (o.type === 'S') { consume(o.r[o.r.length - 1]); this.cutErr = skip + o.r[0]; } else consume(lastR);
+        }
+        return out({ error: g, heard: this.heard[g], again, quiet: again && quietErr === g });
+      }
+      this.trail = [];
+      if (interim) { consume(lastR); return changed.length ? out({}) : null; }
+
+      // تصحيح لخطأ نُبّه إليه من نتيجة مؤقتة في العبارة نفسها، والنص النهائي غيّر الكلمة الخاطئة:
+      // كان خللاً عابراً في السماع لا خطأ من القارئ، فلا يُحسب عليه
+      let revoked;
+      if (quietErr >= 0 && corrected.includes(quietErr) && revised) {
+        {
+          this.fixed.delete(quietErr); this.state[quietErr] = 'ok'; this.heard[quietErr] = '';
+          corrected.splice(corrected.indexOf(quietErr), 1);
+          revoked = quietErr;
+        }
+      }
+      if (this.pos < this.N) {
+        // كلمات زائدة في آخر العبارة (بعد الوقفة): محاولة للكلمة المنتظرة لم تُصب ← خطأ يُنبَّه إليه الآن
+        const tail = [];
+        for (let k = ops.length - 1; k >= 0 && ops[k].type === 'I'; k--) tail.unshift(ops[k].r[0]);
+        const real = tail.filter((i) => !this._noise(R[i]));
+        if (real.length) {
+          const g = this.pos;
+          const again = waiting && g === pos0;
+          // ما سُمع مكان الكلمة: أول كلمتين (وإن تابع القارئ طويلاً دون تصحيح نُبقي ما سُمع أولاً)
+          this._errAt(g, again && real.length > 2 ? '' : real.slice(0, 2).map((i) => toks[i].disp).join(' '), changed);
+          return out({ error: g, heard: this.heard[g], again, quiet: again && quietErr === g, revoked });
+        }
+      }
+      return out({ revoked });
+    }
+
+    /** انتهت العبارة دون نتيجة نهائية (أُعيد تشغيل التعرّف): ننسى ما اعتُمد منها مؤقتاً */
+    endPhrase() { this.cut = null; this.cutErr = -1; this.lastInterimErr = -1; }
+
+    /** نتيجة مؤقتة من تعرّف المتصفح: نُنبّه إلى الخطأ فور تجاوزه دون انتظار الوقفة */
+    checkInterim(text) { return this.stop ? this._feedStop(text, { interim: true }) : null; }
+
+    /**
+     * حكم جاهز في وضع التوقف (محرّك «المعلّم»): الصحيح حتى أول خطأ، ثم نتوقف عنده.
+     * interim: معاينة أثناء القراءة — نحكم فقط إن تلت الخطأَ كلمةٌ صحيحة، أو صحّح المنتظرة وتابع.
+     */
+    _applyStop(res, interim) {
+      if (!res || !res.judged || !res.judged.length || this.done) return null;
+      const changed = [], corrected = [];
+      const waiting = this.waiting, pos0 = this.pos;
+      const quietErr = this.lastInterimErr;
+      if (!interim) this.lastInterimErr = -1;
+      const jumped = !!res.jumped;
+      const out = (x) => Object.assign({ changed, jumped, corrected }, x);
+      const valid = res.judged.filter((j) => j.i >= 0 && j.i < this.N).sort((a, b) => a.i - b.i);
+      let js;
+      if (waiting) {
+        js = valid.filter((j) => j.i >= pos0);
+        if (!js.length) return interim ? null : out({}); // يعيد ما قبل الخطأ: ننتظره
+        const j0 = js[0];
+        if (!(j0.i === pos0 && j0.st === 'ok')) {
+          if (interim) return null;
+          if (j0.i === pos0 && j0.st === 'skip') return out({ unclear: true, at: pos0 });
+          if (j0.i === pos0 && j0.heard) this.heard[pos0] = j0.heard;
+          return out({ error: pos0, heard: this.heard[pos0], again: true, quiet: quietErr === pos0 });
+        }
+        if (interim && !js.slice(1).some((j) => j.st === 'ok')) return null;
+      } else {
+        // انتقل القارئ إلى موضع آخر: نتابعه من أول ما قرأ
+        if (jumped && valid.length) { js = valid; this.pos = Math.min(this.pos, valid[0].i); } else js = valid.filter((j) => j.i >= pos0);
+        if (interim) {
+          const e = js.findIndex((j) => j.st === 'err' && !this.fixed.has(j.i));
+          if (e < 0 || !js.slice(e + 1).some((j) => j.st === 'ok')) return null;
+        }
+      }
+      for (let k = 0; k < js.length; k++) {
+        const j = js[k];
+        if (j.st === 'ok') { this._okAt(j.i, changed, corrected); continue; }
+        if (j.st === 'skip') {
+          if (this.state[j.i] === 'p') { this.state[j.i] = 'skip'; changed.push(j.i); }
+          if (j.i >= this.pos) this.pos = j.i + 1;
+          continue;
+        }
+        if (j.st !== 'err') continue;
+        if (this.fixed.has(j.i) || this.state[j.i] === 'ok') { if (j.i >= this.pos) this.pos = j.i + 1; continue; }
+        if (interim && !js.slice(k + 1).some((x) => x.st === 'ok')) break;
+        this._errAt(j.i, j.heard, changed);
+        if (interim) this.lastInterimErr = j.i;
+        return out({ error: j.i, heard: this.heard[j.i] });
+      }
+      this.trail = [];
+      return interim && !changed.length ? null : out({});
+    }
+    applyInterim(res) { return this.stop ? this._applyStop(res, true) : null; }
+
     /**
      * اعتماد حكم جاهز على الكلمات (من محرّك «المعلّم» الذي يحكم بنفسه بالمقارنة الصوتية).
      * res.judged: [{i, st: 'ok'|'err'|'skip', heard}] · res.pos: الموضع الجديد · res.jumped
      * لا نُخطّئ كلمة قبل الموضع الحالي (القارئ يعيد ما قرأه)، ولا نغيّر «صحيحة» إلى «خطأ».
      */
     apply(res) {
+      if (this.stop) return this._applyStop(res, false) || { changed: [], jumped: false };
       const changed = [];
       const lim = this.pos;
       for (const j of (res && res.judged) || []) {
@@ -345,6 +567,7 @@
       if (this.done) return -1;
       const g = this.pos;
       this.state[g] = 'hint';
+      this.fixed.delete(g);
       this.pos++;
       this.trail = [];
       return g;

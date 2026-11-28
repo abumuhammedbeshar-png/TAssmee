@@ -229,4 +229,127 @@ t('في الكتب لا يُقبل فرق الألف وحده (قال ≠ قل)�
   assert.strictEqual(quran.state[0], 'ok');
 });
 
+/* ---------- وضع «التوقف عند الخطأ» ---------- */
+const mkStop = (txt, extra) => new M.Session(M.tokenize(txt), Object.assign({ strictness: 'mid', stop: true }, extra || {}));
+
+t('توقف: خطأ وسط العبارة يوقف القارئ عنده ولا يعتمد ما بعده', () => {
+  const s = mkStop(FATIHA);
+  const r = s.feed('بسم الله الرحيم الرحيم الحمد لله');
+  assert.strictEqual(s.state[0], 'ok'); assert.strictEqual(s.state[1], 'ok');
+  assert.strictEqual(s.state[2], 'err'); assert.strictEqual(r.error, 2);
+  assert.strictEqual(s.pos, 2); assert.ok(s.waiting);
+  assert.strictEqual(s.state[3], 'p'); assert.strictEqual(s.state[4], 'p');
+});
+
+t('توقف: لا يتجاوز الخطأ حتى يصححه، ثم يتابع', () => {
+  const s = mkStop(FATIHA);
+  s.feed('بسم الله الرحيم');
+  assert.ok(s.waiting); assert.strictEqual(s.pos, 2);
+  const r1 = s.feed('الحمد لله رب العالمين'); // تجاوز دون تصحيح
+  assert.strictEqual(s.pos, 2); assert.ok(s.waiting); assert.ok(r1.again);
+  assert.strictEqual(s.state[4], 'p');
+  const r2 = s.feed('الرحمن الرحيم الحمد لله');
+  assert.deepStrictEqual(r2.corrected, [2]);
+  assert.ok(!s.waiting); assert.strictEqual(s.pos, 6);
+  assert.strictEqual(s.state[2], 'err'); assert.ok(s.fixed.has(2));
+  assert.strictEqual(s.state[3], 'ok');
+});
+
+t('توقف: كلمة ساقطة تُعدّ خطأ يجب الرجوع إليه', () => {
+  const s = mkStop(FATIHA);
+  s.feed('بسم الله الرحمن الحمد لله رب');
+  assert.strictEqual(s.state[3], 'err'); assert.strictEqual(s.pos, 3);
+  s.feed('الرحيم الحمد');
+  assert.ok(s.fixed.has(3)); assert.strictEqual(s.pos, 5);
+});
+
+t('توقف: النتيجة المؤقتة تُنبّه فور تجاوز الخطأ دون انتظار الوقفة', () => {
+  const s = mkStop(FATIHA);
+  assert.strictEqual(s.checkInterim('بسم الله'), null);       // لا خطأ بعد
+  assert.strictEqual(s.checkInterim('بسم الله الرحيم'), null); // ربما لم يكمل الكلمة
+  const r = s.checkInterim('بسم الله الرحيم الرحيم');            // تلته كلمة مطابقة ← خطأ مؤكد
+  assert.ok(r && r.error === 2);
+  assert.strictEqual(s.state[0], 'ok'); assert.strictEqual(s.state[2], 'err');
+  // التصحيح المؤقت: الكلمة المنتظرة ثم كلمة بعدها
+  assert.strictEqual(s.checkInterim('الرحمن'), null);
+  const c = s.checkInterim('الرحمن الرحيم');
+  assert.deepStrictEqual(c.corrected, [2]); assert.strictEqual(s.pos, 4);
+});
+
+t('توقف: كلمة خاطئة في آخر العبارة تُنبَّه فوراً عند الوقفة', () => {
+  const s = mkStop(FATIHA);
+  s.feed('بسم الله الرحمن الرحيم الحمد لله رب الناس');
+  assert.strictEqual(s.state[7], 'err'); assert.strictEqual(s.pos, 7);
+  assert.strictEqual(s.heard[7], 'الناس');
+  const r = s.feed('رب الناس'); // أعاد الخطأ نفسه
+  assert.ok(r.again); assert.strictEqual(s.pos, 7);
+  s.feed('العالمين');
+  assert.ok(s.fixed.has(7)); assert.strictEqual(s.pos, 8);
+});
+
+t('توقف: التكرار والضجيج لا يُعدّان خطأ', () => {
+  const s = mkStop(FATIHA);
+  s.feed('بسم الله الرحمن الرحيم');
+  const r = s.feed('الرحمن الرحيم');
+  assert.strictEqual(s.stats().err, 0); assert.strictEqual(s.pos, 4); assert.ok(!r.error);
+  s.feed('اه');
+  assert.strictEqual(s.stats().err, 0); assert.strictEqual(s.pos, 4);
+});
+
+t('توقف: خطأ نُبّه إليه أثناء القراءة لا يُنبَّه إليه ثانيةً عند نهاية العبارة نفسها', () => {
+  const s = mkStop(FATIHA);
+  const a = s.checkInterim('بسم الله الرحيم الرحيم');
+  assert.strictEqual(a.error, 2);
+  assert.strictEqual(s.checkInterim('بسم الله الرحيم الرحيم الحمد'), null); // ما زال ينتظر التصحيح
+  const f = s.feed('بسم الله الرحيم الرحيم الحمد لله');
+  assert.ok(f.again && f.quiet);
+  const g = s.feed('الرحمن الرحيم'); // عبارة جديدة: تصحيح حقيقي يبقى محسوباً خطأً مصحَّحاً
+  assert.deepStrictEqual(g.corrected, [2]); assert.strictEqual(s.state[2], 'err');
+});
+
+t('توقف: خلل عابر في النتيجة المؤقتة صحّحه النص النهائي لا يُحسب على القارئ', () => {
+  const s = mkStop(FATIHA);
+  s.checkInterim('بسم الله الرحيم الرحيم');
+  const f = s.feed('بسم الله الرحمن الرحيم');
+  assert.strictEqual(f.revoked, 2); assert.strictEqual(s.state[2], 'ok'); assert.strictEqual(s.stats().err, 0);
+  assert.strictEqual(s.pos, 4);
+});
+
+t('توقف: تصحيح وسط العبارة نفسها بعد التنبيه', () => {
+  const s = mkStop(FATIHA);
+  s.checkInterim('بسم الله الرحيم الرحيم');
+  const c = s.checkInterim('بسم الله الرحيم الرحيم الرحمن الرحيم');
+  assert.deepStrictEqual(c.corrected, [2]); assert.strictEqual(s.pos, 4);
+  const f = s.feed('بسم الله الرحيم الرحيم الرحمن الرحيم الحمد لله');
+  assert.ok(!f.error); assert.strictEqual(s.pos, 6); assert.strictEqual(s.state[2], 'err'); // الخطأ الحقيقي يبقى
+});
+
+t('توقف: التلقين يفكّ الانتظار', () => {
+  const s = mkStop(FATIHA);
+  s.feed('بسم الله الرحيم');
+  assert.ok(s.waiting);
+  s.hint();
+  assert.ok(!s.waiting); assert.strictEqual(s.pos, 3); assert.strictEqual(s.state[2], 'hint');
+});
+
+t('توقف: حكم «المعلّم» — الصحيح حتى أول خطأ، والمؤقت لا يحكم إلا إن تلت الخطأَ كلمة صحيحة', () => {
+  const s = mkStop(FATIHA);
+  const J = (arr) => ({ judged: arr.map(([i, st, heard]) => ({ i, st, heard: heard || '' })) });
+  assert.strictEqual(s.applyInterim(J([[0, 'ok'], [1, 'ok'], [2, 'err', 'الرحيم']])), null);
+  const r = s.applyInterim(J([[0, 'ok'], [1, 'ok'], [2, 'err', 'الرحيم'], [3, 'ok']]));
+  assert.strictEqual(r.error, 2); assert.strictEqual(s.pos, 2); assert.strictEqual(s.state[3], 'p');
+  const again = s.apply(J([[4, 'ok'], [5, 'ok']]));
+  assert.ok(again.again); assert.strictEqual(s.pos, 2); assert.strictEqual(s.state[4], 'p');
+  assert.ok(s.apply(J([[0, 'ok'], [1, 'ok']])).error == null); // أعاد ما قبل الخطأ: لا تنبيه
+  const fix = s.apply(J([[2, 'ok'], [3, 'ok']]));
+  assert.deepStrictEqual(fix.corrected, [2]); assert.strictEqual(s.pos, 4);
+});
+
+t('بدون التوقف: السلوك القديم كما هو (يتابع ويسجّل الخطأ)', () => {
+  const s = mk(FATIHA);
+  s.feed('بسم الله الرحيم الرحيم الحمد لله');
+  assert.strictEqual(s.state[2], 'err'); assert.strictEqual(s.pos, 6);
+  assert.strictEqual(s.checkInterim('أي شيء'), null);
+});
+
 console.log(`\n${pass} passed`);

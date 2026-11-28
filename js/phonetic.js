@@ -312,7 +312,8 @@
     if (n < 3) return null;
 
     const N = ctx.words.length, pos = Math.min(ctx.pos | 0, N);
-    let lo = Math.max(0, pos - 4), hi = Math.min(N, pos + 12 + Math.ceil(n / 2));
+    // قبل الموضع نترك مجالاً بطول العبارة: قد تبدأ العبارة بكلمات اعتُمدت من قبل (إعادة، أو اعتماد مؤقت في وضع التوقف)
+    let lo = Math.max(0, pos - Math.max(4, Math.ceil(n / 4))), hi = Math.min(N, pos + 12 + Math.ceil(n / 2));
     let win = ref.window(ctx, lo, hi);
     // تخطّي ما لم يُقرأ بعد في أول العبارة له كلفة الحذف: «قرأ الكلمة الأولى وأسقط الثانية» لا «أسقط الأولى وأخطأ في الثانية»
     const preOf = (w) => w.wi.map((g) => (g >= pos ? 1 : 0));
@@ -402,10 +403,13 @@
       const a = judged[k - 1], b = judged[k + 1];
       j.st = a && b && a.st === 'ok' && b.st === 'ok' ? 'ok' : 'skip';
     });
-    // آخر كلمة لم تُقرأ صحيحة: لا نحكم عليها حتى يتابع القارئ (قد يكون توقّف في منتصفها)
+    // آخر كلمة لم تُقرأ صحيحة: لا نحكم عليها حتى يتابع القارئ (قد يكون توقّف في منتصفها).
+    // في وضع «التوقف عند الخطأ» عند نهاية العبارة: إن نطقها كاملةً وأخطأ فيها نُنبّهه الآن ولا ننتظر
     let newPos = wLast + 1;
     const lastJ = judged[judged.length - 1];
-    if (lastJ && lastJ.i === wLast && lastJ.st !== 'ok' && !lastJ.ayahEnd) { judged.pop(); newPos = wLast; }
+    // «كاملة»: بلغت المطابقة آخر حروفها، أو سُمع من الحروف بقدر حروفها (وإن اختلف آخرها)
+    const lastWhole = jEnd >= l1 || ((per.get(wLast) || { hi: [] }).hi.length >= l1 - span.get(wLast)[0]);
+    if (lastJ && lastJ.i === wLast && lastJ.st !== 'ok' && !lastJ.ayahEnd && !(ctx.stop && ctx.final && lastWhole && lastJ.st === 'err')) { judged.pop(); newPos = wLast; }
     // إن بدت المطابقة ضعيفة لا نُخطّئ القارئ (قد يكون الخلل في السماع)
     if (errN >= 2 && okN / (okN + errN) < 0.5) for (const j of judged) if (j.st === 'err') j.st = 'skip';
 

@@ -304,7 +304,7 @@
       const gs = P.groups(r.ph, r.probs);
       const ctx = opt && opt.ctx;
       if (!ctx || !ctx.ayahs || !ctx.ayahs.length) return P.roughText(gs);
-      const out = P.judge(this.ref, gs, ctx) || { judged: [], pos: ctx.pos, text: '', preview: [], heard: P.display(gs) };
+      const out = P.judge(this.ref, gs, Object.assign({}, ctx, { final: !!(opt && opt.final !== false) })) || { judged: [], pos: ctx.pos, text: '', preview: [], heard: P.display(gs) };
       if (opt.final && gs.length) {
         const js = out.judged.filter((j) => j.st !== 'skip' || j.heard);
         const lo = js.length ? js[0].i : -1, hi = js.length ? js[js.length - 1].i + 1 : -1;

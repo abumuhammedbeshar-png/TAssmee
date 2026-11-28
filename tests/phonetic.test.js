@@ -222,6 +222,45 @@ t('Session.apply: يعتمد الحكم ولا يُخطّئ ما قبل المو
   assert.deepStrictEqual(r.changed.sort(), [1, 2]);
 });
 
+t('وضع التوقف: آخر كلمة نُطقت كاملةً خطأً تُنبَّه عند نهاية العبارة، وغير المكتملة تبقى مؤجّلة', () => {
+  const c = ctxOf('2');
+  const a = wordIdx(c, 3); // الَّذِينَ يُؤْمِنُونَ «بِالْغَيْبِ» وَيُقِيمُونَ — كلمة وسط الآية
+  const lastW = say(c, a + 2, a + 3);
+  const g = say(c, a, a + 2) + lastW.slice(0, -1) + 'د'; // «بالغيد»
+  const flow = P.judge(ref, gs(g), { ...c, pos: a });
+  assert.ok(!flow.judged.some((j) => j.i === a + 2), 'flow defers: ' + sts(flow));
+  const stopF = P.judge(ref, gs(g), { ...c, pos: a, stop: true, final: true });
+  assert.strictEqual(st(stopF, a + 2), 'err', sts(stopF));
+  // أثناء القراءة (معاينة) تبقى مؤجّلة
+  const prev = P.judge(ref, gs(g), { ...c, pos: a, stop: true, final: false });
+  assert.ok(!prev.judged.some((j) => j.i === a + 2), sts(prev));
+  // غير مكتملة (قطع آخرها): تبقى مؤجّلة حتى في وضع التوقف
+  const cut = P.judge(ref, gs(say(c, a, a + 2) + lastW.slice(0, 2)), { ...c, pos: a, stop: true, final: true });
+  assert.ok(!cut.judged.some((j) => j.i === a + 2 && j.st === 'err'), sts(cut));
+});
+
+t('وضع التوقف مع «المعلّم»: خطأ وسط الآية يوقف القارئ حتى يعيد الكلمة صحيحة', () => {
+  const c = ctxOf('2');
+  const a = wordIdx(c, 3); // الَّذِينَ يُؤْمِنُونَ بِالْغَيْبِ وَيُقِيمُونَ الصَّلَاةَ …
+  const sess = new M.Session(c.words, { strictness: 'mid', stop: true });
+  sess.pos = a;
+  const w1 = say(c, a + 1, a + 2);
+  const bad = say(c, a, a + 1) + w1.replace('م', 'ل') + say(c, a + 2, a + 5);
+  const r1 = P.judge(ref, gs(bad), { ...c, pos: sess.pos, stop: true, final: true });
+  const o1 = sess.apply(r1);
+  assert.strictEqual(o1.error, a + 1, sts(r1));
+  assert.strictEqual(sess.pos, a + 1); assert.strictEqual(sess.state[a + 2], 'p');
+  // تابع دون تصحيح: لا يتقدّم
+  const r2 = P.judge(ref, gs(say(c, a + 2, a + 5)), { ...c, pos: sess.pos, stop: true, final: true });
+  const o2 = sess.apply(r2);
+  assert.ok(o2.again, JSON.stringify(o2)); assert.strictEqual(sess.pos, a + 1);
+  // أعاد من الكلمة صحيحة: يتقدّم
+  const r3 = P.judge(ref, gs(say(c, a + 1, a + 4)), { ...c, pos: sess.pos, stop: true, final: true });
+  const o3 = sess.apply(r3);
+  assert.deepStrictEqual(o3.corrected, [a + 1], sts(r3));
+  assert.ok(sess.pos >= a + 3);
+});
+
 t('الأداء: سورة البقرة كاملة في البحث عن موضع القارئ', () => {
   const words = [], ayahs = [];
   // كلمات وهمية بعدد كلمات البقرة لا تلزم: نقيس البحث على المرجع نفسه
