@@ -231,7 +231,8 @@
    * هل النصّ المستخرج مفهوم؟ المسح الضوئي الرديء يعطي حروفاً وأرقاماً متناثرة بلا كلمات عربية حقيقية.
    */
   function looksReadable(t) {
-    const ws = M.words(t);
+    // الأرقام تبقى أرقاماً هنا (لا تُحوَّل إلى كلماتها): كثرتها علامة على مسح رديء
+    const ws = M.tokenize(t).map((x) => (/^[\d٠-٩۰-۹]+$/.test(x.disp) ? x.disp : x.n));
     if (ws.length < 8) return false;
     const ar = ws.filter((w) => AR.test(w));
     if (ar.length < ws.length * 0.75) return false;      // أرقام وحروف متناثرة أكثر من الكلمات العربية

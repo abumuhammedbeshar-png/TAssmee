@@ -352,4 +352,52 @@ t('بدون التوقف: السلوك القديم كما هو (يتابع وي
   assert.strictEqual(s.checkInterim('أي شيء'), null);
 });
 
+t('الأعداد: «3» من التعرّف تطابق «ثلاثة»، و«23» تطابق «ثلاثة وعشرون»', () => {
+  assert.strictEqual(M.norm('3'), M.norm('ثلاثة'));
+  assert.strictEqual(M.norm('٣'), M.norm('ثلاثة'));
+  const s = new M.Session(M.tokenize('وأقسامه ثلاثة اسم وفعل وحرف وعمره ثلاثة وعشرون سنة'), { strictness: 'mid', uthmani: false });
+  s.feed('واقسامه 3 اسم وفعل وحرف');
+  s.feed('وعمره 23 سنه');
+  assert.strictEqual(s.stats().err, 0, s.state.join(',')); assert.ok(s.done);
+});
+
+t('توقف: محاولتان قريبتان لم تُقبلا ← تُتجاوز الكلمة دون احتسابها (خلل في السماع)', () => {
+  const s = mkStop('الكلام هو اللفظ المركب المفيد بالوضع', { strictness: 'high', uthmani: false });
+  s.feed('الكلام هو اللحظ المركب');
+  assert.ok(s.waiting); assert.strictEqual(s.pos, 2);
+  const a = s.feed('اللحظ المركب');            // محاولة قريبة أولى
+  assert.ok(a.again && a.released == null); assert.strictEqual(s.pos, 2);
+  const b = s.feed('اللحظ المركب المفيد');      // الثانية: نتجاوز ونتابع ما بعدها
+  assert.strictEqual(b.released, 2);
+  assert.strictEqual(s.state[2], 'skip'); assert.strictEqual(s.pos, 5); assert.strictEqual(s.stats().err, 0);
+});
+
+t('توقف: محاولات بعيدة عن الكلمة لا تُتجاوز (لم يحفظها: التلقين هو المخرج)', () => {
+  const s = mkStop('الكلام هو اللفظ المركب المفيد بالوضع', { uthmani: false });
+  s.feed('الكلام هو القول المركب');
+  s.feed('القول المركب'); s.feed('القول المركب'); s.feed('القول المركب');
+  assert.ok(s.waiting); assert.strictEqual(s.pos, 2);
+});
+
+t('إلحاق الصفحة التالية أثناء التسميع', () => {
+  const s = mkStop('الكلام هو اللفظ');
+  s.feed('الكلام هو اللفظ');
+  assert.ok(s.done);
+  s.extend(M.tokenize('المركب المفيد بالوضع'));
+  assert.ok(!s.done); assert.strictEqual(s.N, 6);
+  s.feed('المركب المفيد بالوضع');
+  assert.ok(s.done); assert.strictEqual(s.stats().ok, 6);
+});
+
+t('توقف مع «المعلّم»: محاولتان للكلمة نفسها لم تُقبلا ← تُتجاوز ويُعتمد ما بعدها', () => {
+  const s = mkStop(FATIHA);
+  const J = (arr) => ({ judged: arr.map(([i, st, heard]) => ({ i, st, heard: heard || '' })) });
+  s.apply(J([[0, 'ok'], [1, 'ok'], [2, 'err', 'x'], [3, 'ok']]));
+  assert.ok(s.waiting);
+  assert.ok(s.apply(J([[2, 'err', 'y'], [3, 'ok']])).again);
+  const r = s.apply(J([[2, 'err', 'z'], [3, 'ok'], [4, 'ok']]));
+  assert.strictEqual(r.released, 2); assert.strictEqual(s.state[2], 'skip');
+  assert.strictEqual(s.state[4], 'ok'); assert.strictEqual(s.pos, 5);
+});
+
 console.log(`\n${pass} passed`);

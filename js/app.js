@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 13; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 14; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -372,12 +372,13 @@
   /* ================= شاشة التسميع ================= */
   const R = { kind: null, ref: null, title: '', sub: '', words: [], sess: null, els: [], live: [], listener: null, t0: 0, sid: null, lang: 'ar-SA', log: '', audio: null, ayahs: [], extra: {}, prevCur: 0, wake: null };
 
-  function buildText(blocks) {
+  function buildText(blocks, base) {
+    base = base || 0; // عند إلحاق صفحة: ترقيم الكلمات يبدأ بعد ما سبقها
     const words = [], html = [], ayahs = [];
     let wrap = '';
     const open = (c) => { if (wrap !== c) { if (wrap) html.push('</div>'); html.push(`<div class="${c}">`); wrap = c; } };
     const close = () => { if (wrap) html.push('</div>'); wrap = ''; };
-    const W = (toks) => toks.map((t) => { const i = words.length; words.push(t); return `<span class="w" data-i="${i}">${esc(t.disp)}</span>`; }).join(' ');
+    const W = (toks) => toks.map((t) => { const i = base + words.length; words.push(t); return `<span class="w" data-i="${i}">${esc(t.disp)}</span>`; }).join(' ');
     for (const b of blocks) {
       if (b.type === 'title') { close(); html.push(`<div class="stitle"><span>${esc(b.text)}</span></div>`); }
       else if (b.type === 'basmala') { close(); html.push(`<p class="basmala">${esc(b.text)}</p>`); }
@@ -395,7 +396,7 @@
   function openReader(o) {
     stopListening(); stopAudio();
     const built = buildText(o.blocks);
-    Object.assign(R, { kind: o.kind, ref: o.ref, title: o.title, sub: o.sub || '', lang: o.lang || 'ar-SA', t0: 0, sid: null, log: '', live: [], vcur: null, finished: false, extra: o.extra || {}, words: built.words, ayahs: built.ayahs });
+    Object.assign(R, { kind: o.kind, ref: o.ref, title: o.title, sub: o.sub || '', lang: o.lang || 'ar-SA', t0: 0, sid: null, log: '', live: [], vcur: null, finished: false, extra: o.extra || {}, words: built.words, ayahs: built.ayahs, bookObj: null, holdBar: 0 });
     // قبول فرق الألف وحده خاص بالرسم العثماني في القرآن؛ في الكتب «قال» و«قل» كلمتان مختلفتان
     R.sess = new M.Session(built.words, { strictness: effStrict(o.kind), uthmani: o.kind === 'quran', stop: S.onErr !== 'go' });
     const box = $('#r-text');
@@ -509,6 +510,7 @@
     if (jumped) toast('تابعناك من الموضع الذي تقرأ منه');
     if (R.sess.stop) stopFeedback(res, judged ? text.text || '' : text);
     else if (changed.some((i) => R.sess.state[i] === 'err')) buzz(70);
+    ensureAhead();
     scrollToCur();
     // لا ننهي تلقائياً إن وصلنا للنهاية بقفزة؛ قد يعود القارئ إلى ما تخطّاه
     if (R.sess.done && !jumped) { stopListening(); setTimeout(finish, 350); }
@@ -523,6 +525,7 @@
         for (const i of res.changed) paint(i);
         moveCur(); updateStats(); saveResume();
         stopFeedback(res, obj ? text.text || '' : text);
+        ensureAhead();
         scrollToCur();
         if (R.sess.done && !res.jumped) { stopListening(); setTimeout(finish, 350); return; }
       }
@@ -584,6 +587,7 @@
       return;
     }
     if (res.corrected && res.corrected.length) { buzz(25); heardBar('<b>✓ أحسنت، صحّحتها</b> · تابع القراءة', 'good'); R.log = ''; R.holdBar = Date.now() + 1500; return; }
+    if (res.released != null && res.error == null) { heardBar('<b>لم أتبيّن هذه الكلمة من صوتك جيداً</b> · تجاوزتها دون أن أحسبها خطأً، تابع', 'good'); R.log = ''; R.holdBar = Date.now() + 1800; return; }
     if (res.unclear) { heardBar(`<b>لم أتبيّن قراءتك هنا</b><br><small>أعد من الكلمة المؤشَّر عليها بوضوح</small>`); R.log = ''; return; }
     if (res.revoked != null) { heardBar('تابع القراءة', 'good'); R.log = ''; return; }
     if (said && !R.sess.waiting) { $('#r-heard').classList.remove('bad', 'good'); logHeard(said, true); }
@@ -650,7 +654,7 @@
     const g = R.sess.hint();
     if (g < 0) return;
     R.sess.endPhrase();
-    paint(g); moveCur(); updateStats(); scrollToCur(); saveResume();
+    paint(g); moveCur(); ensureAhead(); updateStats(); scrollToCur(); saveResume();
     if (wasWaiting) heardBar('الكلمة: <b>' + esc(R.words[g].disp || R.words[g]) + '</b> · تابع من بعدها');
     if (R.sess.done) setTimeout(finish, 350);
   }
@@ -784,7 +788,7 @@
         ${a ? `<button class="btn ghost" id="w-play"><svg><use href="#i-play"/></svg>استمع إلى الآية ${AR(a.k)}</button>` : ''}
         ${veiled ? '<button class="btn ghost" id="w-peek"><svg><use href="#i-eye"/></svg>اكشف الكلمة</button>' : ''}
       </div>`);
-    $('#w-here').onclick = () => { R.sess.setPos(i); paintAll(); updateStats(); saveResume(); closeSheet(); toast('سيبدأ التسميع من هذه الكلمة'); };
+    $('#w-here').onclick = () => { R.sess.setPos(i); ensureAhead(); paintAll(); updateStats(); saveResume(); closeSheet(); toast('سيبدأ التسميع من هذه الكلمة'); };
     if (a) $('#w-play').onclick = () => { closeSheet(); playAyah(a.k, a.g); };
     if (veiled) $('#w-peek').onclick = () => { $('#w-big').textContent = R.words[i].disp; $('#w-peek').remove(); };
   }
@@ -829,8 +833,10 @@
   }
   function renderSurahs() {
     if (!SURAHS.length) return;
-    const q = M.norm($('#q-surah').value.trim());
-    const list = SURAHS.filter((s) => !q || String(s.n) === q || M.norm(s.name).includes(q) || M.norm(s.en).includes(q));
+    const raw = $('#q-surah').value.trim();
+    const q = M.norm(raw);
+    const qn = raw.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0));
+    const list = SURAHS.filter((s) => !q || String(s.n) === qn || M.norm(s.name).includes(q) || M.norm(s.en).includes(q));
     $('#surahs').innerHTML = list.length ? list.map((s) => {
       const m = MEMO[s.n];
       const badge = m ? (m.done ? '<span class="badge done">محفوظة</span>' : m.pct >= 5 ? `<span class="badge part">${AR(m.pct)}٪</span>` : '') : '';
@@ -1115,7 +1121,47 @@
     if (!blocks.some((x) => x.type === 'para')) { toast('لا يوجد نص في هذه الصفحات. استخرج النص أو عدّله يدوياً أولاً.', 4000); return; }
     b.last = { from, to }; b.used = Date.now();
     DB.put('books', b.id, b);
-    openReader({ kind: 'book', ref: b.id, title: b.name, sub: from === to ? `صفحة ${AR(from)}` : `الصفحات ${AR(from)}–${AR(to)}`, blocks, lang: b.lang, pos: o.pos || 0, restore: o.restore, extra: { from, to }, dir: b.lang === 'en-US' ? 'ltr' : 'rtl' });
+    openReader({ kind: 'book', ref: b.id, title: b.name, sub: pagesSub(from, to), blocks, lang: b.lang, pos: o.pos || 0, restore: o.restore, extra: { from, to }, dir: b.lang === 'en-US' ? 'ltr' : 'rtl' });
+    R.bookObj = b;
+    R.extra.chosenTo = to > from ? to : 0; // نطاق اختاره القارئ بنفسه (أكثر من صفحة)
+    ensureAhead();
+  }
+  const pagesSub = (from, to) => (from === to ? `صفحة ${AR(from)}` : `الصفحات ${AR(from)}–${AR(to)}`);
+  /**
+   * التسميع لا يقف عند آخر الصفحات المختارة: حين يقترب القارئ من آخر النص تُلحق الصفحة التالية
+   * من الكتاب (وتُتخطّى الصفحات الخالية) دون قطع الاستماع، حتى آخر الكتاب.
+   */
+  function extendBook() {
+    const b = R.bookObj;
+    if (R.kind !== 'book' || !b || !R.sess) return false;
+    for (let p = (R.extra.to || 0) + 1; p <= b.pageCount; p++) {
+      R.extra.to = p;
+      const blocks = [{ type: 'page', page: p }];
+      for (const t of toParas(b.pages[p - 1])) { const toks = M.tokenize(t); if (toks.length) blocks.push({ type: 'para', toks }); }
+      if (blocks.length < 2) continue;
+      const built = buildText(blocks, R.words.length);
+      const page = $('#r-text .page');
+      const tmp = document.createElement('div');
+      tmp.innerHTML = built.html;
+      for (const el of $$('.w', tmp)) R.els[+el.dataset.i] = el;
+      while (tmp.firstChild) page.appendChild(tmp.firstChild);
+      R.words.push(...built.words);
+      R.sess.extend(built.words);
+      if (!R.extra.passed && R.extra.chosenTo && p > R.extra.chosenTo) { R.extra.passed = true; toast('أتممت الصفحات التي اخترتها، ونتابع معك إلى ما بعدها', 3000); }
+      R.sub = pagesSub(R.extra.from, p);
+      $('#r-sub').textContent = R.sub;
+      b.last = { from: R.extra.from, to: p }; b.used = Date.now();
+      DB.put('books', b.id, b);
+      for (let i = R.words.length - built.words.length; i < R.words.length; i++) paint(i);
+      updateStats(); saveResume();
+      return true;
+    }
+    return false;
+  }
+  function ensureAhead() {
+    if (R.kind !== 'book' || !R.sess) return;
+    let k = 0;
+    while (R.sess.N - R.sess.pos < 60 && k++ < 5 && extendBook());
   }
   /** تحسين الصورة قبل التعرّف: تدرّج رمادي ثم مدّ التباين */
   function prepCanvas(c) {

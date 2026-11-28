@@ -9,6 +9,33 @@
   // التشكيل وعلامات المصحف والتطويل
   const DIAC = /[ؐ-ًؚ-ٰٟۖ-ۭ࣓-ࣿـ]/g;
 
+  /*
+   * الأعداد: تعرّف الكلام يكتب «ثلاثة» و«ثلاثة وعشرون» أرقاماً (3، 23)، والكتاب يكتبها كلمات.
+   * نحوّل العدد إلى كلماته العربية موصولةً («ثلاثهوعشرون») فيطابق الكلمات بالدمج، والرقم بالرقم.
+   */
+  const ONES = ['', 'واحد', 'اثنان', 'ثلاثه', 'اربعه', 'خمسه', 'سته', 'سبعه', 'ثمانيه', 'تسعه'];
+  const TEENS = ['عشره', 'احدعشر', 'اثناعشر', 'ثلاثهعشر', 'اربعهعشر', 'خمسهعشر', 'ستهعشر', 'سبعهعشر', 'ثمانيهعشر', 'تسعهعشر'];
+  const TENS = ['', '', 'عشرون', 'ثلاثون', 'اربعون', 'خمسون', 'ستون', 'سبعون', 'ثمانون', 'تسعون'];
+  const HUNDREDS = ['', 'مايه', 'مايتان', 'ثلاثمايه', 'اربعمايه', 'خمسمايه', 'ستمايه', 'سبعمايه', 'ثمانمايه', 'تسعمايه'];
+  function below1000(n) {
+    const h = Math.floor(n / 100), r = n % 100, parts = [];
+    if (h) parts.push(HUNDREDS[h]);
+    if (r >= 20) parts.push(r % 10 ? ONES[r % 10] + 'و' + TENS[Math.floor(r / 10)] : TENS[Math.floor(r / 10)]);
+    else if (r >= 10) parts.push(TEENS[r - 10]);
+    else if (r) parts.push(ONES[r]);
+    return parts.join('و');
+  }
+  function numWords(n) {
+    if (n === 0) return 'صفر';
+    const th = Math.floor(n / 1000), r = n % 1000, parts = [];
+    if (th === 1) parts.push('الف');
+    else if (th === 2) parts.push('الفان');
+    else if (th >= 3 && th <= 10) parts.push(below1000(th) + 'الاف');
+    else if (th > 10) parts.push(below1000(th) + 'الف');
+    if (r) parts.push(below1000(r));
+    return parts.join('و');
+  }
+
   function norm(w) {
     if (!w) return '';
     let s = String(w).normalize('NFKC')
@@ -25,6 +52,9 @@
       .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0))
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]/gu, '');
+    // عدد مكتوب بالأرقام (وحده، أو بعد حرف عطف/جر: «و3»، «ب5») ← كلماته
+    const m = /^([وبلفك]?)(\d{1,6})$/.exec(s);
+    if (m && !(m[2].length > 1 && m[2][0] === '0')) s = m[1] + numWords(+m[2]);
     return s;
   }
 
@@ -188,9 +218,15 @@
       this.lastInterimErr = -1; // خطأ نُبّه إليه من نتيجة مؤقتة في العبارة الجارية
       this.cut = null;          // كلمات العبارة الجارية التي اعتُمدت من نتيجة مؤقتة
       this.cutErr = -1;         // موضع الكلمة الخاطئة فيها
+      this.tries = new Map();   // محاولات قريبة لكلمة تنتظر التصحيح (لعلّ الخلل في السماع)
     }
     setStrictness(k) { this.thr = STRICTNESS[k] || STRICTNESS.mid; }
     get done() { return this.pos >= this.N; }
+    /** إلحاق كلمات بآخر النص (الصفحة التالية من الكتاب) دون قطع التسميع */
+    extend(list) {
+      for (const w of list) { this.T.push(typeof w === 'string' ? norm(w) : w.n); this.state.push('p'); this.heard.push(''); }
+      this.N = this.T.length;
+    }
     /** هل ننتظر من القارئ تصحيح الكلمة التي عند المؤشر؟ */
     get waiting() { return this.stop && this.pos < this.N && this.state[this.pos] === 'err' && !this.fixed.has(this.pos); }
 
@@ -205,7 +241,7 @@
       this.state.fill('p'); this.heard.fill('');
       this.trail = [];
       this.fixed.clear();
-      this.lastInterimErr = -1; this.cut = null; this.cutErr = -1;
+      this.lastInterimErr = -1; this.cut = null; this.cutErr = -1; this.tries.clear();
       this.pos = this.start = Math.max(0, Math.min(this.N, from | 0));
     }
 
@@ -306,9 +342,22 @@
     /** يعتمد كلمة صحيحة (أو تصحيح كلمة أخطأ فيها) ويتقدّم بعدها */
     _okAt(g, changed, corrected) {
       const s = this.state[g];
-      if (s === 'err' && !this.fixed.has(g)) { this.fixed.add(g); changed.push(g); corrected.push(g); }
+      if (s === 'err' && !this.fixed.has(g)) { this.fixed.add(g); this.tries.delete(g); changed.push(g); corrected.push(g); }
       else if (s === 'p' || s === 'skip') { this.state[g] = 'ok'; changed.push(g); }
       if (g >= this.pos) this.pos = g + 1;
+    }
+    /**
+     * محاولة جديدة قريبة من الكلمة المنتظرة ولم تُقبل: بعد محاولتين قريبتين نرجّح أن الخلل في السماع
+     * لا في الحفظ، فنتجاوز الكلمة دون احتسابها خطأً («لم تُتحقَّق») كي لا يعلق القارئ.
+     */
+    _tryRelease(g, close, changed) {
+      if (!close) return false;
+      const n = (this.tries.get(g) || 0) + 1;
+      if (n < 2) { this.tries.set(g, n); return false; }
+      this.tries.delete(g);
+      this.state[g] = 'skip'; changed.push(g);
+      if (g >= this.pos) this.pos = g + 1;
+      return true;
     }
     /** يسجّل الخطأ ويوقف القارئ عنده */
     _errAt(g, heard, changed) {
@@ -393,7 +442,7 @@
         }
       }
 
-      let lastR = -1;
+      let lastR = -1, released;
       for (let k = 0; k < ops.length; k++) {
         const o = ops[k];
         if (o.type === 'I') continue;
@@ -402,17 +451,20 @@
         const g = base + o.t[0];
         if (this.fixed.has(g)) { if (g >= this.pos) this.pos = g + 1; continue; }
         if (interim && !confirmed(k)) break; // لم يتأكد بعد: نكتفي بما قبله
-        if (soft) { this.pos = g; this.trail = []; return out({ unclear: true, at: g }); }
+        if (soft) { this.pos = g; this.trail = []; return out({ unclear: true, at: g, released }); }
         const again = waiting && g === pos0;
+        if (again && !interim && quietErr !== g && released == null &&
+            this._tryRelease(g, o.type === 'S' && sim(R[o.r[0]], this.T[g], this.lz) >= 0.5, changed)) { released = g; continue; }
         this._errAt(g, o.type === 'S' ? o.r.map((i) => toks[i].disp).join(' ') : '', changed);
         if (interim) {
           this.lastInterimErr = g;
           if (o.type === 'S') { consume(o.r[o.r.length - 1]); this.cutErr = skip + o.r[0]; } else consume(lastR);
         }
-        return out({ error: g, heard: this.heard[g], again, quiet: again && quietErr === g });
+        return out({ error: g, heard: this.heard[g], again, quiet: again && quietErr === g, released });
       }
       this.trail = [];
       if (interim) { consume(lastR); return changed.length ? out({}) : null; }
+      if (released != null) return out({ released });
 
       // تصحيح لخطأ نُبّه إليه من نتيجة مؤقتة في العبارة نفسها، والنص النهائي غيّر الكلمة الخاطئة:
       // كان خللاً عابراً في السماع لا خطأ من القارئ، فلا يُحسب عليه
@@ -432,6 +484,7 @@
         if (real.length) {
           const g = this.pos;
           const again = waiting && g === pos0;
+          if (again && quietErr !== g && this._tryRelease(g, real.length <= 2 && sim(R[real[0]], this.T[g], this.lz) >= 0.5, changed)) return out({ released: g, revoked });
           // ما سُمع مكان الكلمة: أول كلمتين (وإن تابع القارئ طويلاً دون تصحيح نُبقي ما سُمع أولاً)
           this._errAt(g, again && real.length > 2 ? '' : real.slice(0, 2).map((i) => toks[i].disp).join(' '), changed);
           return out({ error: g, heard: this.heard[g], again, quiet: again && quietErr === g, revoked });
@@ -467,6 +520,11 @@
         if (!(j0.i === pos0 && j0.st === 'ok')) {
           if (interim) return null;
           if (j0.i === pos0 && j0.st === 'skip') return out({ unclear: true, at: pos0 });
+          // حاول الكلمة نفسها (حُكم عليها) مرتين ولم تُقبل: نتجاوزها دون احتسابها، ونتابع ما بعدها
+          if (quietErr !== pos0 && this._tryRelease(pos0, j0.i === pos0 && j0.st === 'err', changed)) {
+            const rest = this._applyStop(Object.assign({}, res, { judged: js.slice(1) }), false);
+            return Object.assign(rest || out({}), { released: pos0, changed: changed.concat(rest ? rest.changed : []) });
+          }
           if (j0.i === pos0 && j0.heard) this.heard[pos0] = j0.heard;
           return out({ error: pos0, heard: this.heard[pos0], again: true, quiet: quietErr === pos0 });
         }
