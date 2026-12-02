@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 14; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 15; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -227,6 +227,7 @@
     if (tab === 'books') renderBooks();
     if (tab === 'progress') renderProgress();
     window.scrollTo(0, 0);
+    if (window.Guide && (tab === 'books' || tab === 'progress')) Guide.tips(tab);
   }
 
   // زر الرجوع في الجوال يغلق الشاشة المفتوحة بدل الخروج من التطبيق
@@ -429,6 +430,7 @@
     paintAll(); updateStats();
     box.scrollTop = 0;
     requestAnimationFrame(() => scrollToCur(true));
+    if (window.Guide) Guide.tips('reader', { kind: o.kind });
   }
 
   function closeReader() {
@@ -1061,6 +1063,7 @@
     $('.bv-body').scrollTop = 0;
     pushNav();
     renderBV();
+    if (window.Guide) Guide.tips('book');
   }
   function closeBook() {
     $('#bookview').hidden = true;
@@ -1452,6 +1455,7 @@
       <div class="field"><span>إصدار التطبيق: <b>${AR(BUILD)}</b></span>
         <button class="btn ghost sm" type="button" id="st-upd"><svg><use href="#i-redo"/></svg>تحقّق من وجود تحديث</button>
         <small>يجلب أحدث نسخة من الموقع ويعيد تشغيل التطبيق. لا يحذف كتبك ولا تقدّمك.</small></div>
+      <div class="row" style="margin-top:0"><button class="btn ghost" type="button" data-act="guide"><svg><use href="#i-help"/></svg>كيف يعمل التطبيق؟</button><button class="btn ghost" type="button" data-act="guide-reset"><svg><use href="#i-bulb"/></svg>أعد عرض إرشادات الشاشات</button></div>
       <button class="btn ghost" type="button" data-act="share"><svg><use href="#i-share"/></svg>شارك التطبيق مع غيرك</button>
       <button class="btn danger" id="st-wipe"><svg><use href="#i-trash"/></svg>مسح كل البيانات المحفوظة</button>
       <p class="note">نص المصحف من مشروع «تنزيل» (tanzil.net) دون تعديل، عبر خدمة AlQuran.cloud، والتلاوات من خدمة Islamic Network. الكتب التي ترفعها تبقى على جهازك ولا تُرسل إلى أي خادم.</p>
@@ -1798,6 +1802,8 @@
         else if (act === 'go-books') go('books');
         else if (act === 'paste') openPaste();
         else if (act === 'share') shareApp();
+        else if (act === 'guide') { closeSheet(); if (window.Guide) Guide.tour(); }
+        else if (act === 'guide-reset') { if (window.Guide) Guide.reset(); closeSheet(); toast('ستظهر الإرشادات من جديد أول ما تفتح كل شاشة', 3200); }
         else if (act === 'txt') $('#txt-in').click();
         else if (act === 'admin') openAdmin();
         else if (act === 'logout') doLogout();
@@ -1919,6 +1925,7 @@
     renderContinue();
     if (!Cloud || !Cloud.configured || !Cloud.requireLogin || store.get('lastUser', null)) maybeAutoResume();
     refreshMemo();
+    if (window.Guide) Guide.maybeTour();
     try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applySettings); } catch (e) { /* ignore */ }
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       const hadController = !!navigator.serviceWorker.controller;
