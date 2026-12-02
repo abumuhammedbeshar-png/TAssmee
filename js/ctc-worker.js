@@ -157,6 +157,30 @@ async function createSession(bytes) {
   }
 }
 
+/*
+ * العمل دون إنترنت: ملفات محرّك التشغيل (onnxruntime-web وtransformers.js) تأتي من cdn.jsdelivr.net.
+ * بعد أن يعمل «المعلّم» نحفظ كل ما حُمِّل منها في ذاكرة النماذج نفسها (لا تُمسح عند تحديث التطبيق)،
+ * فيقدّمها عامل الخدمة (sw.js) حين ينقطع الاتصال.
+ */
+const KEEP = [ORT_BASE + 'ort.wasm.min.mjs', ORT_BASE + 'ort-wasm-simd-threaded.mjs', ORT_BASE + 'ort-wasm-simd-threaded.wasm', TF_LIB];
+let keeping = null;
+async function keepRuntime() {
+  let store;
+  try { store = await caches.open(STORE); } catch (e) { return { kept: 0, missing: 1 }; }
+  const used = new Set();
+  try { for (const e of performance.getEntriesByType('resource')) if (e.name.startsWith('https://cdn.jsdelivr.net/')) used.add(e.name.split('#')[0]); } catch (e) { /* ignore */ }
+  const all = new Set([...used, ...KEEP]);
+  let kept = 0, missing = 0;
+  for (const u of all) {
+    try {
+      if (await store.match(u)) { kept++; continue; }
+      const r = await fetch(u, { mode: 'cors' }); // غالباً من ذاكرة المتصفح، دون تحميل جديد
+      if (r.ok) { await store.put(u, r); kept++; } else if (used.has(u)) missing++;
+    } catch (e) { if (used.has(u)) missing++; }
+  }
+  return { kept, missing };
+}
+
 // كل مرحلة تُسمّى في رسالة الخطأ، كي نعرف أين تعثّر التحميل على جهاز المستخدم
 const stage = (name, p) => p.catch((e) => { throw new Error(name + ': ' + ((e && e.message) || e)); });
 
@@ -176,10 +200,14 @@ self.onmessage = async (e) => {
     try {
       loading = loading || load();
       post({ type: 'ready', ...(await loading) });
+      keeping = keeping || keepRuntime();
     } catch (err) {
       loading = null;
       post({ type: 'fail', message: String((err && err.message) || err) });
     }
+  } else if (m.type === 'keep') {
+    try { keeping = keeping || keepRuntime(); post({ type: 'kept', ...(await keeping) }); }
+    catch (err) { keeping = null; post({ type: 'kept', kept: 0, missing: 1 }); }
   } else if (m.type === 'run') {
     chain = chain.then(async () => {
       try {

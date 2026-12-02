@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 15; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 16; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -151,8 +151,9 @@
       const j = await fetchJSON(`${API}/quran/quran-simple`, onProg);
       full = j.data.surahs.map(cleanSurah);
       await DB.put('kv', 'quran', full);
-      for (const s of full) DB.put('kv', 'surah:' + s.n, s);
+      await Promise.all(full.map((s) => DB.put('kv', 'surah:' + s.n, s)));
     }
+    store.set('quranAll', 1); // نص المصحف كاملاً على الجهاز: كل سورة تُفتح دون إنترنت
     QIDX = [];
     for (const s of full) for (const a of s.ayahs) QIDX.push({ s: s.n, name: s.name, k: a.k, text: a.text, w: M.words(a.text) });
     return QIDX;
@@ -307,7 +308,7 @@
     'not-allowed': 'لم يُسمح باستخدام الميكروفون. فعّل الإذن لهذا الموقع من إعدادات المتصفح.',
     'service-not-allowed': 'خدمة التعرّف على الصوت غير متاحة. جرّب متصفح Chrome.',
     'audio-capture': 'لم يُعثر على ميكروفون يعمل.',
-    network: 'التعرّف على الصوت يحتاج اتصالاً بالإنترنت.',
+    network: 'تعرّف المتصفح يحتاج اتصالاً بالإنترنت. لتسميع القرآن دون إنترنت جهّز «المعلّم» من الإعدادات.',
     'language-not-supported': 'هذه اللغة غير مدعومة للتعرّف على الصوت في متصفحك.',
     loop: 'توقّف الاستماع. اضغط الميكروفون للمتابعة.',
     start: 'تعذّر تشغيل الميكروفون. أعد المحاولة.',
@@ -322,6 +323,8 @@
   // النماذج مدرَّبة على القرآن فقط، فالكتب تبقى على تعرّف المتصفح
   // «تلقائي»: «المعلّم» إن أمكن تشغيله في المتصفح، وإلا تعرّف المتصفح
   const ctcSupported = () => !!(window.Worker && window.WebAssembly && window.caches);
+  // ما يلزم «المعلّم» ليعمل دون إنترنت: النموذج، ومحرّك التشغيل، ونص المصحف كاملاً (يُحدَّث في offlineCheck)
+  const OFF = { model: false, runtime: false, quran: false, checked: false };
   function autoEngine() {
     return ctcSupported() ? 'ctc' : 'browser';
   }
@@ -329,6 +332,8 @@
   const engineFor = (kind) => {
     if (kind !== 'quran' && kind !== 'search') return 'browser';
     let e = S.engine === 'auto' ? autoEngine() : S.engine;
+    // دون إنترنت: تعرّف المتصفح والخادم لا يعملان، و«المعلّم» يعمل إن كان محفوظاً على الجهاز
+    if (kind === 'quran' && e !== 'ctc' && !navigator.onLine && OFF.model && OFF.runtime && ctcSupported()) e = 'ctc';
     // «المعلّم» يقارن بما يجب أن يُقرأ، فلا يصلح للبحث عن آية مجهولة
     if (e === 'ctc' && kind === 'search') e = SR || !S.server ? 'browser' : 'server';
     return ENGINE_NAME[e] ? e : 'browser';
@@ -354,7 +359,7 @@
     if (engineFor(kind || 'quran') === 'ctc' && !S.ctcOk) {
       openSheet(`<h3>تحميل «المعلّم» (تجريبي)</h3>
         <p>«المعلّم» نموذج يسمع تلاوتك ويقارنها بالآيات حرفاً حرفاً، فيصحّح بسرعة كبيرة حتى على الجوالات التي لا تدعم تسريع الرسوميات. سيُحمَّل إلى جهازك مرة واحدة: نحو ٢٣ م.ب للنموذج و١٠ م.ب لمحرّك التشغيل. يُستحسن الاتصال بشبكة Wi-Fi، وإن انقطع التحميل يُستكمل من حيث توقف.</p>
-        <p class="note">بعد التحميل يعمل داخل جهازك حتى دون إنترنت، ولا يغادره صوتك. ما زال تجريبياً: إن رأيت تصحيحاً غير دقيق فأخبرنا، أو اختر محرّكاً آخر من الإعدادات.</p>
+        <p class="note"><b>يعمل بالإنترنت ودونه:</b> بعد التحميل يعمل داخل جهازك، ولا يغادره صوتك، ونحفظ معه نص المصحف كاملاً (نحو ٢ م.ب) كي تُفتح كل سورة دون اتصال. ما زال تجريبياً: إن رأيت تصحيحاً غير دقيق فأخبرنا، أو اختر محرّكاً آخر من الإعدادات.</p>
         <div class="row"><button class="btn primary" id="md-ok">حمّل وابدأ</button><button class="btn ghost" id="md-no">استخدم تعرّف المتصفح</button></div>`);
       $('#md-ok').onclick = () => { S.ctcOk = true; store.set('settings', S); closeSheet(); go(); };
       $('#md-no').onclick = () => { S.engine = 'browser'; S.engineChosen = true; saveSettings(); closeSheet(); go(); };
@@ -422,7 +427,10 @@
     $('#r-type').hidden = canListen(o.kind);
     const h = $('#r-heard');
     h.classList.remove('on');
-    h.textContent = canListen(o.kind) ? `اضغط الميكروفون وابدأ القراءة من حفظك · ${ENGINE_NAME[engineFor(o.kind)]}` : 'متصفحك لا يدعم التعرّف على الصوت؛ استخدم Chrome، أو اكتب من حفظك';
+    const eng = engineFor(o.kind), off = !navigator.onLine;
+    h.textContent = !canListen(o.kind) ? 'متصفحك لا يدعم التعرّف على الصوت؛ استخدم Chrome، أو اكتب من حفظك'
+      : off && eng !== 'ctc' ? 'أنت دون إنترنت: التعرّف على الصوت هنا يحتاج الاتصال، فاكتب من حفظك بزر لوحة المفاتيح'
+      : `اضغط الميكروفون وابدأ القراءة من حفظك · ${ENGINE_NAME[eng]}${off ? ' · دون إنترنت' : ''}`;
     micState('idle');
     $('#reader').hidden = false;
     document.body.style.overflow = 'hidden';
@@ -512,6 +520,7 @@
     if (jumped) toast('تابعناك من الموضع الذي تقرأ منه');
     if (R.sess.stop) stopFeedback(res, judged ? text.text || '' : text);
     else if (changed.some((i) => R.sess.state[i] === 'err')) buzz(70);
+    if (judged) finishOfflineQuietly();
     ensureAhead();
     scrollToCur();
     // لا ننهي تلقائياً إن وصلنا للنهاية بقفزة؛ قد يعود القارئ إلى ما تخطّاه
@@ -849,7 +858,10 @@
   async function openSurah(n, o) {
     o = o || {};
     let s;
-    try { s = await getSurah(n); } catch (e) { toast('تعذّر تحميل السورة. تحقّق من اتصالك بالإنترنت.', 3500); return; }
+    try { s = await getSurah(n); } catch (e) {
+      toast(navigator.onLine ? 'تعذّر تحميل السورة. تحقّق من اتصالك بالإنترنت.' : 'هذه السورة لم تُحفظ على جهازك بعد. اتصل بالإنترنت وجهّز «المعلّم» للعمل دونه من الإعدادات، فيُحفظ المصحف كاملاً.', 5000);
+      return;
+    }
     const meta = SURAHS.find((x) => x.n === n);
     const blocks = [{ type: 'title', text: s.name }];
     if (s.basmala) blocks.push({ type: 'basmala', text: s.basmala });
@@ -1449,6 +1461,7 @@
       <label class="field"><span>حجم الخط: <b id="st-fv">${AR(S.font)}</b></span><input type="range" id="st-font" min="20" max="44" step="1" value="${S.font}"></label>
       <label class="field"><span>القارئ</span><select id="st-rec">${opt(RECITERS, S.reciter)}</select></label>
       <div class="field"><span>محرّك التعرّف على التلاوة</span>${seg('engine', [['auto', 'تلقائي'], ['ctc', 'المعلّم · على الجهاز'], ['browser', 'المتصفح · فوري'], ['server', 'خادم خاص']], 'two')}<div id="eng-panel" class="engpanel"></div></div>
+      <div class="field"><span>«المعلّم» بالإنترنت ودونه</span><div id="off-panel" class="engpanel"></div></div>
       <label class="field"><span>لهجة تعرّف المتصفح</span><select id="st-lang">${opt(DIALECTS, S.lang)}</select></label>
       <label class="field"><span>الهدف اليومي (عدد الكلمات)</span><input type="number" id="st-goal" min="10" step="10" inputmode="numeric" value="${S.goal}"></label>
       <div class="field"><span>المظهر</span>${seg('theme', [['auto', 'تلقائي'], ['light', 'فاتح'], ['dark', 'داكن']])}</div>
@@ -1470,6 +1483,8 @@
       if (sg.dataset.k === 'strict') { S.strictChosen = true; store.set('settings', S); }
     }));
     renderEngPanel();
+    renderOffPanel();
+    offlineCheck().then(renderOffPanel);
     $('#st-font').oninput = (e) => { S.font = +e.target.value; $('#st-fv').textContent = AR(S.font); saveSettings(); };
     $('#st-rec').onchange = (e) => { S.reciter = e.target.value; saveSettings(); };
     $('#st-lang').onchange = (e) => { S.lang = e.target.value; saveSettings(); if (R.kind === 'quran') R.lang = S.lang; };
@@ -1553,6 +1568,101 @@
     }
   }
 
+
+  /* ================= «المعلّم» بالإنترنت ودونه ================= */
+  async function offlineCheck() {
+    const C = window.ASR && window.ASR.CtcEngine;
+    if (C && ctcSupported()) Object.assign(OFF, await C.offline());
+    if (!store.get('quranAll')) {
+      try { const q = await DB.get('kv', 'quran'); if (q && q.length === 114) store.set('quranAll', 1); } catch (e) { /* ignore */ }
+    }
+    OFF.quran = !!store.get('quranAll');
+    OFF.checked = true;
+    markOffReady();
+    return OFF;
+  }
+  const offlineReady = () => OFF.model && OFF.runtime && OFF.quran;
+  const markOffReady = () => document.documentElement.classList.toggle('off-ready', offlineReady());
+  let preparing = null;
+  const offSubs = new Set();
+  const offEmit = (t) => { for (const f of offSubs) { try { f(t); } catch (e) { /* ignore */ } } };
+  /** ينزّل «المعلّم» (إن لم يكن) ويحفظ محرّك التشغيل ونص المصحف كاملاً، كي يعمل التسميع دون إنترنت */
+  function prepareOffline(onStatus) {
+    if (onStatus) offSubs.add(onStatus);
+    if (preparing) return preparing;
+    preparing = (async () => {
+      if (!navigator.onLine) throw new Error('دون إنترنت');
+      const C = window.ASR.CtcEngine;
+      S.ctcOk = true; store.set('settings', S);
+      await C.ensure(offEmit);
+      offEmit('جارٍ حفظ محرّك التشغيل على جهازك…');
+      await C.keep();
+      if (!store.get('quranAll')) {
+        offEmit('جارٍ تحميل نص المصحف كاملاً (مرة واحدة)…');
+        await quranIndex((b) => offEmit(`جارٍ تحميل نص المصحف… ${AR((b / 1048576).toFixed(1))} م.ب`));
+      }
+      await offlineCheck();
+      if (!offlineReady()) throw new Error(!OFF.runtime ? 'لم يُحفظ محرّك التشغيل' : 'لم يكتمل الحفظ');
+      return true;
+    })().finally(() => { preparing = null; offSubs.clear(); });
+    return preparing;
+  }
+  function runPrepare(stEl, btn, onDone) {
+    if (!navigator.onLine) { toast('اتصل بالإنترنت أولاً: يُنزَّل «المعلّم» مرة واحدة، ثم يعمل دونه', 4000); return; }
+    btn.disabled = true;
+    prepareOffline((t) => { if (t && stEl && stEl.isConnected) stEl.textContent = t; })
+      .then(() => { toast('«المعلّم» جاهز: يعمل الآن بالإنترنت ودونه', 3500); onDone(); })
+      .catch((e) => {
+        if (stEl && stEl.isConnected) stEl.textContent = 'تعذّر إكمال التجهيز. تحقّق من اتصالك وأعد المحاولة، وسيُستكمل من حيث توقف.' + (e && e.message ? ` (${e.message})` : '');
+        btn.disabled = false; btn.textContent = 'أعد المحاولة';
+      });
+  }
+  /** بطاقة في الصفحة الرئيسية تنبّه إلى أن «المعلّم» يعمل دون إنترنت بعد تنزيله */
+  function renderOffNote() {
+    const el = $('#offnote');
+    if (!el || el.dataset.busy) return;
+    if (!ctcSupported() || !OFF.checked || offlineReady() || store.get('offNoteHide')) { el.innerHTML = ''; return; }
+    const part = OFF.model;
+    el.innerHTML = `<div class="offnote"><span class="ic"><svg><use href="#i-offline"/></svg></span>
+      <div class="tx"><b>سمّع القرآن دون إنترنت</b><span id="off-st">${part ? 'بقيت خطوة: احفظ محرّك التشغيل ونص المصحف على جهازك.' : 'نزّل «المعلّم» مرة واحدة (نحو ٣٥ م.ب)، فيعمل التسميع بالإنترنت ودونه، ويبقى صوتك على جهازك.'}</span>
+      <div class="acts"><button class="btn sm gold" type="button" id="off-go">${part ? 'أكمل التجهيز' : 'جهّزه الآن'}</button><button class="btn sm ghost light" type="button" id="off-later">لاحقاً</button></div></div></div>`;
+    $('#off-later').onclick = () => { store.set('offNoteHide', 1); el.innerHTML = ''; toast('تجده متى شئت في الإعدادات ← «المعلّم» بالإنترنت ودونه', 3500); };
+    $('#off-go').onclick = () => {
+      el.dataset.busy = '1';
+      $('#off-later').hidden = true;
+      runPrepare($('#off-st'), $('#off-go'), () => {
+        const n = el.querySelector('.offnote');
+        if (n) { n.classList.add('done'); $('#off-st').textContent = '✓ جاهز: يعمل التسميع الآن بالإنترنت ودونه.'; $('#off-go').hidden = true; }
+        setTimeout(() => { delete el.dataset.busy; renderOffNote(); }, 5000);
+      });
+    };
+  }
+  function renderOffPanel() {
+    const box = $('#off-panel');
+    if (!box) return;
+    if (!ctcSupported()) { box.innerHTML = '<p class="note">متصفحك لا يدعم تشغيل «المعلّم» على الجهاز، فالتسميع بالصوت يحتاج الإنترنت. جرّب نسخة حديثة من Chrome.</p>'; return; }
+    const li = (ok, t) => `<li class="${ok ? 'ok' : ''}"><i>${ok ? '✓' : '○'}</i>${t}</li>`;
+    const ready = offlineReady();
+    box.innerHTML = `<p class="note">«المعلّم» يعمل داخل جهازك: يحتاج الإنترنت مرة واحدة لتنزيله، ثم يعمل بالإنترنت ودونه. وحين ينقطع الاتصال يُستعمل تلقائياً لتسميع القرآن أياً كان المحرّك المختار.</p>
+      <ul class="offlist">${li(OFF.model, 'النموذج (نحو ٢٣ م.ب)')}${li(OFF.runtime, 'محرّك التشغيل (نحو ١٠ م.ب)')}${li(OFF.quran, 'نص المصحف كاملاً (نحو ٢ م.ب)')}</ul>
+      <p class="note" id="off-st2">${ready ? '<b>✓ جاهز:</b> يعمل بالإنترنت ودونه.' : ''}</p>
+      ${ready ? '' : `<button class="btn ghost sm" type="button" id="off-go2"><svg><use href="#i-download"/></svg>${OFF.model ? 'أكمل التجهيز' : 'جهّزه للعمل دون إنترنت'}</button>`}
+      <p class="note">الكتب والبحث بالتلاوة يستعملان تعرّف المتصفح، فيحتاجان الإنترنت.</p>`;
+    const b = $('#off-go2');
+    if (b) b.onclick = () => runPrepare($('#off-st2'), b, () => { renderOffPanel(); renderOffNote(); if ($('#eng-panel')) renderEngPanel(); });
+  }
+  /** من نزّل «المعلّم» أثناء التسميع: نكمل حفظ ما يلزمه للعمل دون إنترنت بهدوء */
+  function finishOfflineQuietly() {
+    if (preparing || offlineReady() || !navigator.onLine || !window.ASR.CtcEngine.ready || store.get('offQuietTried') === BUILD) return;
+    store.set('offQuietTried', BUILD);
+    prepareOffline(null).then(() => { toast('«المعلّم» جاهز الآن للعمل دون إنترنت', 3500); renderOffNote(); }).catch(() => {});
+  }
+  function onNetChange() {
+    if (navigator.onLine) return;
+    toast(offlineReady() ? 'أنت دون إنترنت · تسميع القرآن يعمل بـ«المعلّم» على جهازك'
+      : ctcSupported() ? 'أنت دون إنترنت · التسميع بالصوت يحتاج الاتصال حتى تجهّز «المعلّم» للعمل دونه (من الإعدادات)'
+        : 'أنت دون إنترنت · التسميع بالصوت يحتاج الاتصال', 5000);
+  }
 
   /* ================= الحسابات ================= */
   const Cloud = window.Cloud;
@@ -1926,6 +2036,18 @@
     if (!Cloud || !Cloud.configured || !Cloud.requireLogin || store.get('lastUser', null)) maybeAutoResume();
     refreshMemo();
     if (window.Guide) Guide.maybeTour();
+    offlineCheck().then(() => { renderOffNote(); if (!navigator.onLine) onNetChange(); });
+    addEventListener('offline', onNetChange);
+    // زر «جهّزه للعمل دون إنترنت» في الجولة التعريفية
+    addEventListener('guide:act', (e) => {
+      if (e.detail !== 'offline') return;
+      if (offlineReady()) { toast('«المعلّم» جاهز: يعمل بالإنترنت ودونه'); return; }
+      store.set('offNoteHide', 0);
+      if (!$('#reader').hidden || !$('#bookview').hidden) { openSettings(); return; }
+      go('quran'); renderOffNote();
+      const b = $('#off-go');
+      if (b) { b.scrollIntoView({ block: 'center' }); b.click(); } else openSettings();
+    });
     try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applySettings); } catch (e) { /* ignore */ }
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       const hadController = !!navigator.serviceWorker.controller;

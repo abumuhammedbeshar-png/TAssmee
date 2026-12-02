@@ -392,6 +392,8 @@ details summary{cursor:pointer;color:var(--muted);font-size:14px;padding:6px 0}
 .tour-small{color:var(--muted);font-size:14px}
 .tour-legend{list-style:none;padding:0;margin:8px 0;display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;font-size:14.5px}
 .tour-legend .w,.coach-text .w{padding:0 5px;font-weight:600}
+.tour-act{margin-top:8px;width:100%}
+.off-ready .tour-act{display:none}
 .tour-dots{display:flex;justify-content:center;gap:7px;margin:14px 0 12px}
 .tour-dots i{width:8px;height:8px;border-radius:8px;background:var(--line);cursor:pointer;transition:width .2s,background-color .2s}
 .tour-dots i.on{width:22px;background:var(--primary)}
@@ -410,3 +412,20 @@ details summary{cursor:pointer;color:var(--muted);font-size:14px;padding:6px 0}
 .coach-count{flex:1;color:var(--muted);font-size:13px}
 .coach-skip{color:var(--muted);font-size:14px;padding:8px}
 @media (prefers-reduced-motion:reduce){.tour-slide,.coach-hole{transition:none}.tour,.coach-tip{animation:none}}
+
+/* ============ «المعلّم» بالإنترنت ودونه ============ */
+#offnote:empty{display:none}
+.offnote{display:flex;gap:12px;align-items:flex-start;margin-top:12px;padding:12px 14px;border-radius:16px;background:rgb(255 255 255/.09);border:1px solid rgb(255 255 255/.16);color:var(--on-hero);position:relative;z-index:1}
+.offnote .ic{flex:none;width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--gold);color:#2a1d00}
+.offnote .ic svg{width:22px;height:22px}
+.offnote .tx{flex:1;display:grid;gap:3px}
+.offnote .tx b{font-size:16px}
+.offnote .tx span{font-size:14px;color:var(--on-hero-2);line-height:1.6}
+.offnote .acts{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
+.offnote .btn.gold{background:var(--gold);color:#2a1d00}
+.offnote .btn.ghost.light{background:transparent;color:var(--on-hero);border-color:rgb(255 255 255/.28)}
+.offnote.done .ic{background:var(--ok);color:#fff}
+.offlist{list-style:none;margin:2px 0;padding:0;display:grid;gap:4px;font-size:14.5px}
+.offlist li{display:flex;gap:8px;align-items:center;color:var(--muted)}
+.offlist li i{font-style:normal;width:20px;text-align:center}
+.offlist li.ok{color:var(--ok)}

@@ -268,6 +268,7 @@
               else if (m.phase === 'start') this.emit('جارٍ تشغيل «المعلّم»…');
               else if (m.phase === 'model' && m.total > 0) this.emit(`جارٍ تحميل «المعلّم»… ${AR(Math.min(99, Math.round((m.loaded / m.total) * 100)))}٪ (${fmtMB(m.loaded)} من ${fmtMB(m.total)} م.ب) · يُستكمل من حيث توقف إن خرجت`);
             } else if (m.type === 'ready') res(m);
+            else if (m.type === 'kept') { const f = this._kept; this._kept = null; if (f) f(m); }
             else if (m.type === 'fail') rej(err('ctc-load', m.message));
             else if (m.type === 'result' || m.type === 'error') {
               const p = this.pending.get(m.id);
@@ -317,6 +318,27 @@
         this.log.length = Math.min(this.log.length, 8);
       }
       return out;
+    },
+    /** يحفظ ملفات محرّك التشغيل مع النموذج كي يعمل دون إنترنت (بعد أن يجهز) */
+    keep() {
+      if (!this.ready || !this.worker) return Promise.resolve({ kept: 0, missing: 1 });
+      return new Promise((res) => {
+        const t = setTimeout(() => { this._kept = null; res({ kept: 0, missing: 1 }); }, 120000);
+        this._kept = (m) => { clearTimeout(t); res(m); };
+        this.worker.postMessage({ type: 'keep' });
+      });
+    },
+    /** ما المحفوظ على الجهاز مما يلزم «المعلّم» ليعمل دون إنترنت */
+    async offline() {
+      const r = { model: false, runtime: false };
+      try {
+        if (!root.caches || !(await caches.has('tasmee-models'))) return r;
+        const c = await caches.open('tasmee-models');
+        r.model = !!(await c.match(CTC_MODEL_URL));
+        const ks = (await c.keys()).map((q) => q.url);
+        r.runtime = ks.some((u) => u.includes('onnxruntime-web') && /\.m?js$/.test(u)) && ks.some((u) => u.includes('@huggingface/transformers'));
+      } catch (e) { /* ignore */ }
+      return r;
     },
     async stored() {
       try {
