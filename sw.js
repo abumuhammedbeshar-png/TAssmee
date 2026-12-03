@@ -1,5 +1,5 @@
 /* عامل الخدمة: يجعل التطبيق يعمل دون اتصال بعد أول فتح */
-const VERSION = 'tasmee-v24';
+const VERSION = 'tasmee-v25';
 const SHELL = [
   './', 'index.html', 'config.js', 'css/style.css', 'js/matcher.js', 'js/pdftext.js', 'js/phonetic.js', 'js/asr.js', 'js/ctc-worker.js', 'js/onnx-patch.js', 'js/resumable.js', 'js/cloud.js', 'js/guide.js', 'js/app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',

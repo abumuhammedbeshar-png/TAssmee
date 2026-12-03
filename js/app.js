@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 16; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 17; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -400,6 +400,7 @@
   }
 
   function openReader(o) {
+    if (needAccount()) { trialGate(); return false; }
     stopListening(); stopAudio();
     const built = buildText(o.blocks);
     Object.assign(R, { kind: o.kind, ref: o.ref, title: o.title, sub: o.sub || '', lang: o.lang || 'ar-SA', t0: 0, sid: null, log: '', live: [], vcur: null, finished: false, extra: o.extra || {}, words: built.words, ayahs: built.ayahs, bookObj: null, holdBar: 0 });
@@ -670,6 +671,7 @@
     if (R.sess.done) setTimeout(finish, 350);
   }
   function resetReader() {
+    if (needAccount()) { trialGate(); return; }
     stopListening();
     R.sess.reset(R.sess.start);
     R.sid = null; R.t0 = 0; R.log = ''; R.live = []; R.vcur = null; R.finished = false;
@@ -727,6 +729,7 @@
     const rec = { id: R.sid, kind: R.kind, ref: R.ref, title: R.title, date: Date.now(), ok: st.ok, err: st.err, hint: st.hint, skip: st.skip, judged: st.judged, total: st.total, accuracy: st.accuracy, hidden: !!S.hidden, dur: R.t0 ? Math.round((Date.now() - R.t0) / 1000) : 0 };
     // نسخة فورية: الكتابة في قاعدة البيانات قد لا تكتمل إن أُغلق التطبيق الآن
     store.set('pending', rec);
+    countGuestSession(rec); // جلسة من جلسات التجربة (للزائر دون حساب)
     await DB.put('sessions', rec.id, rec);
     const p = store.get('pending', null);
     if (p && p.id === rec.id && p.judged <= rec.judged) store.set('pending', null);
@@ -772,7 +775,8 @@
       <p style="text-align:center">${msg}</p>
       <div class="sumgrid"><div><b>${AR(st.ok)}</b><span>صحيحة</span></div><div><b>${AR(st.err)}</b><span>أخطاء</span></div><div><b>${AR(st.hint)}</b><span>تلميحات</span></div><div><b>${fmtDur(dur)}</b><span>المدة</span></div></div>
       ${errs.length ? `<h3 style="font-size:16px">راجع هذه الكلمات</h3><ul class="errs">${errs.slice(0, 60).map((i) => `<li><button data-jump="${i}"><span class="exp">${esc(R.words[i].disp)}</span><span class="got">${R.sess.heard[i] ? 'سمعتُ: ' + esc(R.sess.heard[i]) : 'لم تُقرأ'}</span></button></li>`).join('')}</ul>` : ''}
-      <div class="row"><button class="btn ghost" id="s-again"><svg><use href="#i-redo"/></svg>أعد التسميع</button><button class="btn primary" id="s-done">تم</button></div>`);
+      <div class="row"><button class="btn ghost" id="s-again"><svg><use href="#i-redo"/></svg>أعد التسميع</button><button class="btn primary" id="s-done">تم</button></div>
+      ${trialNoteHTML()}`);
     $('#s-again').onclick = () => { closeSheet(); resetReader(); };
     $('#s-done').onclick = closeSheet;
     $$('[data-jump]').forEach((b) => { b.onclick = () => { closeSheet(); flashWord(+b.dataset.jump); }; });
@@ -1136,7 +1140,7 @@
     if (!blocks.some((x) => x.type === 'para')) { toast('لا يوجد نص في هذه الصفحات. استخرج النص أو عدّله يدوياً أولاً.', 4000); return; }
     b.last = { from, to }; b.used = Date.now();
     DB.put('books', b.id, b);
-    openReader({ kind: 'book', ref: b.id, title: b.name, sub: pagesSub(from, to), blocks, lang: b.lang, pos: o.pos || 0, restore: o.restore, extra: { from, to }, dir: b.lang === 'en-US' ? 'ltr' : 'rtl' });
+    if (openReader({ kind: 'book', ref: b.id, title: b.name, sub: pagesSub(from, to), blocks, lang: b.lang, pos: o.pos || 0, restore: o.restore, extra: { from, to }, dir: b.lang === 'en-US' ? 'ltr' : 'rtl' }) === false) return;
     R.bookObj = b;
     R.extra.chosenTo = to > from ? to : 0; // نطاق اختاره القارئ بنفسه (أكثر من صفحة)
     ensureAhead();
@@ -1687,6 +1691,64 @@
   };
   const authErr = (e) => AUTH_ERR[(e && e.code) || ''] || 'حدث خطأ. أعد المحاولة.' + (e && e.code ? ` (${e.code})` : '');
   let authMode = 'login';
+
+  /* ---------- التجربة قبل التسجيل ---------- */
+  // الزائر الجديد يجرّب التطبيق كاملاً عدداً من الجلسات دون حساب، ثم يُطلب منه التسجيل ليكمل
+  const TRIAL = Math.max(0, +((window.TASMEE_CONFIG || {}).trialSessions ?? 3) || 0);
+  const MIN_TRIAL_WORDS = 5; // جلسة قُرئ فيها أقل من هذا لا تُحسب من التجربة
+  let authTrial = ''; // '' | 'open' (يسجّل باختياره أثناء التجربة) | 'end' (انتهت التجربة)
+  const cloudOn = () => !!(window.Cloud && Cloud.configured);
+  const isGuest = () => cloudOn() && !Cloud.user && !store.get('lastUser', null);
+  const guestIds = () => store.get('guestIds', []) || [];
+  const trialLeft = () => (store.get('hadAccount') ? 0 : Math.max(0, TRIAL - guestIds().length));
+  const trialOpen = () => cloudOn() && Cloud.requireLogin && trialLeft() > 0;
+  /** يلزم حساب الآن: الدخول مطلوب والتجربة انتهت (أو لا تجربة) */
+  const needAccount = () => cloudOn() && Cloud.requireLogin && isGuest() && !trialOpen();
+  const sessionsAr = (n) => (n === 1 ? 'جلسة واحدة' : n === 2 ? 'جلستان' : n <= 10 ? `${AR(n)} جلسات` : `${AR(n)} جلسة`);
+  const sessionsAcc = (n) => (n === 1 ? 'جلسة واحدة' : n === 2 ? 'جلستين' : n <= 10 ? `${AR(n)} جلسات` : `${AR(n)} جلسة`);
+  function countGuestSession(rec) {
+    if (!isGuest() || !rec || (rec.judged || 0) < MIN_TRIAL_WORDS) return;
+    const ids = guestIds();
+    if (ids.includes(rec.id)) return;
+    ids.push(rec.id);
+    store.set('guestIds', ids);
+    renderGuestNote();
+  }
+  /** بعد الدخول: تنتقل جلسات التجربة إلى الحساب */
+  async function syncGuest() {
+    const ids = guestIds();
+    store.set('hadAccount', 1);
+    if (!ids.length || !Cloud.user) return;
+    for (const id of ids) {
+      try { const rec = await DB.get('sessions', id); if (rec) await Cloud.logSession(rec); } catch (e) { return; } // نعيد المحاولة في الدخول التالي
+    }
+    store.set('guestIds', []);
+  }
+  /** انتهت التجربة: نطلب إنشاء حساب قبل جلسة جديدة */
+  function trialGate() {
+    closeSheet();
+    authTrial = 'end'; authMode = 'signup';
+    showAuth('form');
+  }
+  function openSignup() {
+    closeSheet();
+    authTrial = trialOpen() ? 'open' : (needAccount() ? 'end' : '');
+    authMode = 'signup';
+    showAuth('form');
+  }
+  /** شريط صغير في الصفحة الرئيسية: أنت تجرّب دون حساب */
+  function renderGuestNote() {
+    const el = $('#guestnote');
+    if (!el) return;
+    if (!(isGuest() && trialOpen())) { el.innerHTML = ''; return; }
+    const left = trialLeft();
+    el.innerHTML = `<div class="guestnote"><span><b>تجربة دون حساب</b> · ${left === TRIAL ? `جرّب التطبيق ${sessionsAcc(TRIAL)} قبل أن تسجّل` : `بقيت لك ${sessionsAr(left)}`}</span><button class="btn sm gold" type="button" data-act="signup">أنشئ حساباً</button></div>`;
+  }
+  function trialNoteHTML() {
+    if (!isGuest() || !cloudOn() || !Cloud.requireLogin) return '';
+    const left = trialLeft();
+    return `<div class="trialnote"><p>${left > 0 ? `بقيت لك ${sessionsAr(left)} في التجربة. أنشئ حساباً مجانياً ليُحفظ تقدّمك.` : '<b>كانت هذه آخر جلسة تجريبية.</b> أنشئ حساباً مجانياً لتكمل التسميع، وتنتقل إليه جلساتك وتقدّمك.'}</p><button class="btn ${left > 0 ? 'ghost' : 'primary'} sm" type="button" data-act="signup">أنشئ حساباً مجانياً</button></div>`;
+  }
   const initials = (n, e) => esc((String(n || e || '؟').trim()[0] || '؟').toUpperCase());
   const ago = (t) => {
     if (!t) return '—';
@@ -1707,7 +1769,10 @@
       box.innerHTML = '<p class="center note">جارٍ التحقق من حسابك…</p>';
     } else if (view === 'form') {
       const su = authMode === 'signup';
-      box.innerHTML = `<div class="seg"><button type="button" data-m="login" aria-pressed="${!su}">تسجيل الدخول</button><button type="button" data-m="signup" aria-pressed="${su}">حساب جديد</button></div>
+      const trialMsg = authTrial === 'end'
+        ? '<div class="trialbanner"><b>انتهت جلساتك التجريبية</b><span>أعجبك التطبيق؟ أنشئ حساباً مجانياً لتكمل التسميع، وتنتقل إليه جلساتك وتقدّمك.</span></div>'
+        : authTrial === 'open' ? '<div class="trialbanner"><b>أنشئ حساباً مجانياً</b><span>يُحفظ تقدّمك في حسابك، وتنتقل إليه جلسات التجربة.</span></div>' : '';
+      box.innerHTML = `${trialMsg}<div class="seg"><button type="button" data-m="login" aria-pressed="${!su}">تسجيل الدخول</button><button type="button" data-m="signup" aria-pressed="${su}">حساب جديد</button></div>
         <form id="auth-form" novalidate>
           ${su ? '<label class="field"><span>الاسم</span><input type="text" name="name" autocomplete="name" required placeholder="اسمك كما يظهر للمدير"></label>' : ''}
           <label class="field"><span>البريد الإلكتروني</span><input type="email" name="email" autocomplete="email" inputmode="email" required placeholder="name@example.com" value="${esc(data.email || '')}"></label>
@@ -1715,7 +1780,10 @@
           <p class="auth-msg ${data.ok ? 'ok' : 'err'}" id="auth-msg" ${data.msg ? '' : 'hidden'}>${esc(data.msg || '')}</p>
           <button class="btn primary wide" type="submit" id="auth-go">${su ? 'إنشاء الحساب' : 'دخول'}</button>
           ${su ? '' : '<button type="button" class="linkbtn" id="auth-forgot">نسيت كلمة المرور؟</button>'}
-        </form>`;
+        </form>
+        ${trialOpen() && isGuest() ? `<button type="button" class="linkbtn trial-back" id="auth-trial">تابع التجربة دون حساب · بقيت ${sessionsAr(trialLeft())}</button>` : ''}`;
+      const tb = $('#auth-trial');
+      if (tb) tb.onclick = () => { authTrial = ''; hideAuth(); renderGuestNote(); };
       $$('[data-m]', box).forEach((b) => { b.onclick = () => { authMode = b.dataset.m; showAuth('form', { email: $('#auth-form [name=email]').value }); }; });
       $('#pw-eye').onclick = () => { const i = $('#auth-form [name=pass]'); i.type = i.type === 'password' ? 'text' : 'password'; };
       const msg = (t, ok) => { const m = $('#auth-msg'); m.hidden = !t; m.textContent = t || ''; m.className = 'auth-msg ' + (ok ? 'ok' : 'err'); };
@@ -1764,7 +1832,13 @@
     setAdminUI();
     if (!u) {
       store.set('lastUser', null);
-      if (Cloud.requireLogin) { authMode = authMode || 'login'; showAuth('form'); } else hideAuth();
+      renderGuestNote();
+      // زائر جديد: يجرّب التطبيق أولاً، ولا تظهر شاشة الدخول حتى تنتهي التجربة (أو يطلبها هو)
+      if (Cloud.requireLogin && trialOpen()) { if (!authTrial) hideAuth(); return; }
+      if (Cloud.requireLogin) {
+        if (guestIds().length && !store.get('hadAccount')) { authTrial = 'end'; authMode = 'signup'; } else authMode = authMode || 'login';
+        showAuth('form');
+      } else hideAuth();
       return;
     }
     if (Cloud.requireVerified && !u.emailVerified) { showAuth('verify', { email: u.email }); return; }
@@ -1779,7 +1853,10 @@
     }
     if (Cloud.profile && Cloud.profile.status === 'blocked') { showAuth('blocked'); return; }
     setAdminUI();
+    authTrial = '';
     hideAuth();
+    renderGuestNote();
+    syncGuest();
     flushPending();
     maybeAutoResume();
   }
@@ -1792,17 +1869,22 @@
   function initAuth() {
     if (!Cloud || !Cloud.configured) return;
     const last = store.get('lastUser', null);
-    if (Cloud.requireLogin && !last) showAuth('loading');
+    if (Cloud.requireLogin && !last && !trialOpen()) showAuth('loading');
     Cloud.onChange(onUser).catch((e) => {
-      // تعذّر تحميل خدمة الحسابات (غالباً دون اتصال): من سجّل دخوله سابقاً يتابع، وغيره ينتظر الاتصال
+      // تعذّر تحميل خدمة الحسابات (غالباً دون اتصال): من سجّل دخوله سابقاً يتابع، والزائر يكمل تجربته، وغيرهما ينتظر الاتصال
       if (last && last.status !== 'blocked') { hideAuth(); return; }
+      if (trialOpen()) { hideAuth(); return; }
       if (Cloud.requireLogin) showAuth('error', { msg: authErr(e) });
     });
   }
   function accountBlock() {
     if (!Cloud || !Cloud.configured) return '';
     const u = Cloud.user;
-    if (!u) return `<div class="acct"><div class="avatar">؟</div><div style="flex:1"><b>لم تسجّل الدخول</b><span>سجّل الدخول ليُحفظ تقدّمك في حسابك</span></div><button class="btn ghost sm" type="button" id="acct-login">دخول</button></div>`;
+    if (!u) {
+      const t = trialOpen() ? `تجرّب دون حساب · بقيت ${sessionsAr(trialLeft())}` : 'سجّل الدخول ليُحفظ تقدّمك في حسابك';
+      return `<div class="acct"><div class="avatar">؟</div><div style="flex:1"><b>لم تسجّل الدخول</b><span>${t}</span></div></div>
+        <div class="row" style="margin-top:0"><button class="btn primary sm" type="button" data-act="signup">أنشئ حساباً</button><button class="btn ghost sm" type="button" data-act="login">دخول</button></div>`;
+    }
     const p = Cloud.profile || {};
     setTimeout(() => { const b = $('#acct-login'); if (b) b.onclick = () => { closeSheet(); showAuth('form'); }; }, 0);
     return `<div class="acct"><div class="avatar">${initials(p.name || u.displayName, u.email)}</div>
@@ -1912,6 +1994,8 @@
         else if (act === 'go-books') go('books');
         else if (act === 'paste') openPaste();
         else if (act === 'share') shareApp();
+        else if (act === 'signup') openSignup();
+        else if (act === 'login') { closeSheet(); authTrial = trialOpen() ? 'open' : ''; authMode = 'login'; showAuth('form'); }
         else if (act === 'guide') { closeSheet(); if (window.Guide) Guide.tour(); }
         else if (act === 'guide-reset') { if (window.Guide) Guide.reset(); closeSheet(); toast('ستظهر الإرشادات من جديد أول ما تفتح كل شاشة', 3200); }
         else if (act === 'txt') $('#txt-in').click();
@@ -2033,7 +2117,8 @@
     initAuth();
     loadSurahs();
     renderContinue();
-    if (!Cloud || !Cloud.configured || !Cloud.requireLogin || store.get('lastUser', null)) maybeAutoResume();
+    if (!Cloud || !Cloud.configured || !Cloud.requireLogin || store.get('lastUser', null) || trialOpen()) maybeAutoResume();
+    renderGuestNote();
     refreshMemo();
     if (window.Guide) Guide.maybeTour();
     offlineCheck().then(() => { renderOffNote(); if (!navigator.onLine) onNetChange(); });
