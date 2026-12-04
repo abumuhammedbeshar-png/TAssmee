@@ -121,4 +121,30 @@ t('بيانات الأجزاء: ٣٠ جزءاً متقاربة الحجم، وم
   assert.strictEqual(js.reduce((a, b) => a + b, 0), Q.TOTAL);
 });
 
+t('دروس على رسم مصحف المدينة: عرض عثماني ومقارنة إملائية، وأسئلة سليمة', () => {
+  const H = fs.readFileSync(path.join(__dirname, '../data/quran-hafs.txt'), 'utf8').split('\n');
+  const names = [], ay = [];
+  for (const l of H) { if (l.startsWith('#S|')) { const p = l.split('|'); names[+p[1]] = +p[4]; } else if (l && l[0] !== '#') ay.push(l.split('|')); }
+  const start = []; for (let n = 1, g = 0; n <= 114; n++) { start[n] = g; g += names[n]; }
+  const sur = (n) => ({ n, name: 'س' + n, ayahs: Array.from({ length: names[n] }, (_, i) => ({ k: i + 1, g: start[n] + i + 1, text: ay[start[n] + i][2], plain: ay[start[n] + i][3] })) });
+  let total = 0;
+  for (const n of [1, 2, 18, 36, 55, 67, 78, 112, 114]) {
+    const s = sur(n), segs = Q.segments(s.ayahs);
+    for (const seg of segs.slice(0, 4)) {
+      for (let seed = 1; seed <= 3; seed++) {
+        const L = Q.buildLesson(s, seg, { seed, voice: true, level: seed - 1 });
+        assert.ok(L.length >= 8, n + ':' + seg.from);
+        for (const q of L) {
+          total++;
+          if (q.choices) { assert.strictEqual(q.choices.filter((c) => c.n === q.answer).length, 1); assert.strictEqual(new Set(q.choices.map((c) => c.n)).size, q.choices.length); }
+          if (q.type === 'arrange') assert.ok(Q.check(q, q.answer));
+          // ما يُعرض بالرسم العثماني (فيه علامات الرسم مثل ٱ ۡ ٰ)
+          if (q.type === 'next' || q.type === 'missing') assert.ok(/[ٱَٰۡ]/.test(q.choices.map((c) => c.t).join('') + q.show), q.show);
+        }
+      }
+    }
+  }
+  console.log('    ', total, 'سؤالاً من رسم المدينة');
+});
+
 console.log(`\n${pass} passed`);

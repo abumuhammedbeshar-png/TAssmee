@@ -261,6 +261,35 @@ t('وضع التوقف مع «المعلّم»: خطأ وسط الآية يوق�
   assert.ok(sess.pos >= a + 3);
 });
 
+t('رسم مصحف المدينة: تلاوة صحيحة تُقبل كلها، والخطأ يُكشف (كلمات عثمانية ونص إملائي)', () => {
+  const H = fs.readFileSync(path.join(__dirname, '../data/quran-hafs.txt'), 'utf8').split('\n').filter((l) => l && l[0] !== '#').map((l) => l.split('|'));
+  const build = (g0, cnt) => {
+    const words = [], ayahs = [];
+    for (let k = 0; k < cnt; k++) { const [, , u, e] = H[g0 + k]; ayahs.push({ start: words.length, k: k + 1, g: g0 + k + 1 }); words.push(...M.tokenizePair(u, e)); }
+    return { words, ayahs, pos: 0, strict: 'mid' };
+  };
+  for (const [g0, cnt] of [[0, 7], [7, 20], [6125, 5], [6230, 6]]) {
+    const c = build(g0, cnt);
+    let pos = 0, errs = 0;
+    while (pos < c.words.length) {
+      const hi = Math.min(c.words.length, pos + 6);
+      const r = P.judge(ref, gs(ref.window(c, pos, hi).W.join('')), { ...c, pos, final: true });
+      for (const j of r.judged) if (j.st === 'err') errs++;
+      if (r.pos <= pos) break;
+      pos = r.pos;
+    }
+    assert.ok(pos >= c.words.length - 1, `g0=${g0} stuck at ${pos}/${c.words.length}`);
+    assert.strictEqual(errs, 0, `g0=${g0}`);
+  }
+  // كلمة خاطئة في الفاتحة تُكشف
+  const c = build(0, 7);
+  const w = ref.window(c, 4, 7).W.join('');
+  const bad = ref.window(c, 4, 5).W.join('') + 'قالوا' + ref.window(c, 6, 7).W.join('');
+  const r = P.judge(ref, gs(bad), { ...c, pos: 4, final: true });
+  assert.ok(r.judged.some((j) => j.i === 5 && j.st !== 'ok'), JSON.stringify(r.judged));
+  assert.ok(w.length > 5);
+});
+
 t('الأداء: سورة البقرة كاملة في البحث عن موضع القارئ', () => {
   const words = [], ayahs = [];
   // كلمات وهمية بعدد كلمات البقرة لا تلزم: نقيس البحث على المرجع نفسه

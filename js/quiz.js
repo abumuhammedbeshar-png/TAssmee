@@ -28,7 +28,8 @@
   }
   const pick = (r, arr) => arr[Math.floor(r() * arr.length)];
   function shuffle(r, arr) { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
-  const toks = (text) => M.tokenize(text);
+  // آية برسم المصحف مع نصّها الإملائي: نعرض العثماني ونقارن بالإملائي
+  const ayToks = (a) => (a.plain ? M.tokenizePair(a.text, a.plain) : M.tokenize(a.text));
 
   /* ================= المقاطع ================= */
   /** تقسيم السورة إلى مقاطع (دروس) من ٣ إلى ١٠ آيات، نحو ٩٠ كلمة لكل مقطع */
@@ -36,7 +37,7 @@
     const out = [];
     let cur = [], w = 0;
     for (const a of ayahs) {
-      const n = toks(a.text).length;
+      const n = ayToks(a).length;
       if (cur.length >= 3 && (w + n > 90 || cur.length >= 10)) { out.push(cur); cur = []; w = 0; }
       cur.push(a); w += n;
     }
@@ -44,14 +45,14 @@
       if (out.length && cur.length < 3 && w < 30) out[out.length - 1].push(...cur);
       else out.push(cur);
     }
-    return out.map((list, i) => ({ i, from: list[0].k, to: list[list.length - 1].k, ayahs: list, words: list.reduce((a, x) => a + toks(x.text).length, 0) }));
+    return out.map((list, i) => ({ i, from: list[0].k, to: list[list.length - 1].k, ayahs: list, words: list.reduce((a, x) => a + ayToks(x).length, 0) }));
   }
   const segKey = (n, seg) => `${n}:${seg.from}-${seg.to}`;
 
   /* ================= توليد الأسئلة ================= */
   /** سياق السورة: الكلمات، وما يتلو كل كلمتين (لتجنّب بديل يصلح هو أيضاً) */
   function context(surah) {
-    const ay = surah.ayahs.map((a) => ({ k: a.k, g: a.g, text: a.text, t: toks(a.text) }));
+    const ay = surah.ayahs.map((a) => ({ k: a.k, g: a.g, text: a.text, t: ayToks(a) }));
     const stream = [];
     ay.forEach((a) => a.t.forEach((x) => stream.push(x.n)));
     const follow = new Map(), around = new Set(), pool = new Map(), count = new Map();
@@ -440,7 +441,7 @@
     const before = Q.segScore(st, key);
     const qs = Q.buildLesson(s, seg, { level: Q.levelFor(before), voice: A.canVoice() && !voiceMuted() });
     if (!qs.length) { A.toast('تعذّر توليد أسئلة لهذا المقطع'); return; }
-    const total = s.ayahs.reduce((a, x) => a + A.M.tokenize(x.text).length, 0);
+    const total = s.ayahs.reduce((a, x) => a + (x.plain ? A.M.tokenizePair(x.text, x.plain) : A.M.tokenize(x.text)).length, 0);
     L = { n, s, segs, seg, key, before, total, queue: qs.slice(), initial: qs.length, solved: 0, first: new Map(), tries: new Map(), xp: 0, wrong: [], t0: Date.now(), combo: 0, best: 0, q: null, answer: null, checked: false, done: false };
     $('#quiz').hidden = false;
     document.body.style.overflow = 'hidden';
@@ -465,7 +466,7 @@
     let html = `<p class="qz-type">${A.esc(q.title)}</p>`;
     const W = (arr) => arr.map((w) => `<span class="qw">${A.esc(w)}</span>`).join(' ');
     if (q.type === 'next') {
-      html += ref + `<div class="qz-card quran">${q.prevTail.length ? `<span class="qz-faint">${W(q.prevTail)} ۝</span> ` : ''}${q.cut ? '… ' : ''}${W(q.before)} <span class="qz-blank" id="qz-slot">؟</span></div>`;
+      html += ref + `<div class="qz-card quran">${q.prevTail.length ? `<span class="qz-faint">${W(q.prevTail)} <span class="am">${A.AR(q.k - 1)}</span></span> ` : ''}${q.cut ? '… ' : ''}${W(q.before)} <span class="qz-blank" id="qz-slot">؟</span></div>`;
       html += choicesHTML(q, 'words');
     } else if (q.type === 'missing') {
       html += ref + `<div class="qz-card quran">${q.cutL ? '… ' : ''}${W(q.before)} <span class="qz-blank" id="qz-slot">؟</span> ${W(q.after)}${q.cutR ? ' …' : ''}</div>`;

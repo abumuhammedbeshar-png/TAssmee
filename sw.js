@@ -1,7 +1,7 @@
 /* عامل الخدمة: يجعل التطبيق يعمل دون اتصال بعد أول فتح */
-const VERSION = 'tasmee-v26';
+const VERSION = 'tasmee-v27';
 const SHELL = [
-  './', 'index.html', 'config.js', 'css/style.css', 'js/matcher.js', 'js/pdftext.js', 'js/phonetic.js', 'js/asr.js', 'js/ctc-worker.js', 'js/onnx-patch.js', 'js/resumable.js', 'js/cloud.js', 'js/quiz.js', 'js/guide.js', 'js/app.js', 'manifest.webmanifest',
+  './', 'index.html', 'config.js', 'css/style.css', 'js/matcher.js', 'js/pdftext.js', 'js/phonetic.js', 'js/asr.js', 'js/ctc-worker.js', 'js/onnx-patch.js', 'js/resumable.js', 'js/cloud.js', 'js/quiz.js', 'js/guide.js', 'js/app.js', 'fonts/UthmanicHafs1Ver18.ttf', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 const RUNTIME = 'tasmee-runtime';

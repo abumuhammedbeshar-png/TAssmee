@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 18; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 19; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -128,34 +128,84 @@
     });
     return { n: s.number, name: s.name, basmala, ayahs };
   }
+  /*
+   * نص المصحف مضمَّن في التطبيق: رسم مصحف المدينة (بيانات «حفص» من مجمع الملك فهد، الإصدار ١٨)
+   * مع النص الإملائي المقابل لكل آية، للمطابقة مع ما يكتبه التعرّف على الكلام وللبحث.
+   * يُحمَّل مرة واحدة (نحو ٥٠٠ ك.ب مضغوطاً) ويُحفظ مع النماذج فيعمل دون إنترنت.
+   */
+  const HAFS_URL = 'data/quran-hafs.txt?v=18';
+  let HAFS = null, hafsLoading = null;
+  async function hafsCached() {
+    try { const c = await caches.open('tasmee-models'); return !!(await c.match(new URL(HAFS_URL, location.href).href)); } catch (e) { return false; }
+  }
+  function loadHafs(onProg) {
+    if (HAFS) return Promise.resolve(HAFS);
+    hafsLoading = hafsLoading || (async () => {
+      const url = new URL(HAFS_URL, location.href).href;
+      let r = null, c = null;
+      try { c = await caches.open('tasmee-models'); r = await c.match(url); } catch (e) { /* ignore */ }
+      if (!r) {
+        r = await fetch(url);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (c) await c.put(url, r.clone()).catch(() => {});
+      }
+      const txt = await r.text();
+      const names = [], ay = [], start = [];
+      for (const line of txt.split('\n')) {
+        if (!line) continue;
+        if (line.startsWith('#S|')) { const p = line.split('|'); names[+p[1]] = { name: p[2], en: p[3], ayahs: +p[4] }; continue; }
+        if (line[0] === '#') continue;
+        const p = line.split('|');
+        ay.push({ page: +p[0], juz: +p[1], u: p[2], e: p[3] });
+      }
+      if (ay.length !== 6236 || names.length !== 115) throw new Error('data ' + ay.length);
+      for (let n = 1, g = 0; n <= 114; n++) { start[n] = g; g += names[n].ayahs; }
+      store.set('quranAll', 1); // نص المصحف كاملاً على الجهاز: كل سورة تُفتح دون إنترنت
+      HAFS = { names, ay, start };
+      // نسخة المصحف الإملائية القديمة (من الإصدارات السابقة) لم تعد لازمة: نوفّر مساحتها
+      if (!store.get('oldQuranFreed')) { store.set('oldQuranFreed', 1); DB.del('kv', 'quran').catch(() => {}); }
+      return HAFS;
+    })().catch((e) => { hafsLoading = null; throw e; });
+    return hafsLoading;
+  }
+  /** سورة بالرسم العثماني: الآيات (للعرض) ونصّها الإملائي (للمطابقة) */
+  function hafsSurah(H, n) {
+    const s0 = H.start[n], cnt = H.names[n].ayahs;
+    const ayahs = [];
+    for (let k = 1; k <= cnt; k++) { const a = H.ay[s0 + k - 1]; ayahs.push({ k, g: s0 + k, text: a.u, plain: a.e, page: a.page, juz: a.juz }); }
+    const meta = SURAHS.find((x) => x.n === n);
+    return { n, name: meta ? meta.name : 'سُورَةُ ' + H.names[n].name, basmala: n !== 1 && n !== 9 ? H.ay[0].u : '', ayahs, madina: true };
+  }
   async function surahList() {
     let l = await DB.get('kv', 'surahs');
     if (l && l.length) return l;
-    const j = await fetchJSON(`${API}/surah`);
-    l = j.data.map((s) => ({ n: s.number, name: s.name, en: s.englishName, ayahs: s.numberOfAyahs, type: s.revelationType }));
-    await DB.put('kv', 'surahs', l);
+    try {
+      const j = await fetchJSON(`${API}/surah`);
+      l = j.data.map((s) => ({ n: s.number, name: s.name, en: s.englishName, ayahs: s.numberOfAyahs, type: s.revelationType }));
+      await DB.put('kv', 'surahs', l);
+    } catch (e) {
+      // دون اتصال: الأسماء من نص المصحف المضمَّن
+      const H = await loadHafs();
+      l = H.names.slice(1).map((x, i) => ({ n: i + 1, name: 'سُورَةُ ' + x.name, en: x.en, ayahs: x.ayahs, type: '' }));
+    }
     return l;
   }
   async function getSurah(n) {
-    let s = await DB.get('kv', 'surah:' + n);
-    if (s) return s;
-    const j = await fetchJSON(`${API}/surah/${n}/quran-simple`);
-    s = cleanSurah(j.data);
-    await DB.put('kv', 'surah:' + n, s);
-    return s;
-  }
-  async function quranIndex(onProg) {
-    if (QIDX) return QIDX;
-    let full = await DB.get('kv', 'quran');
-    if (!full) {
-      const j = await fetchJSON(`${API}/quran/quran-simple`, onProg);
-      full = j.data.surahs.map(cleanSurah);
-      await DB.put('kv', 'quran', full);
-      await Promise.all(full.map((s) => DB.put('kv', 'surah:' + s.n, s)));
+    try { return hafsSurah(await loadHafs(), +n); } catch (e) {
+      // تعذّر نص المدينة (دون اتصال أول مرة): نسخة محفوظة من قبل بالخط الإملائي
+      const s = await DB.get('kv', 'surah:' + n);
+      if (s) return s;
+      throw e;
     }
-    store.set('quranAll', 1); // نص المصحف كاملاً على الجهاز: كل سورة تُفتح دون إنترنت
+  }
+  async function quranIndex() {
+    if (QIDX) return QIDX;
+    const H = await loadHafs();
     QIDX = [];
-    for (const s of full) for (const a of s.ayahs) QIDX.push({ s: s.n, name: s.name, k: a.k, text: a.text, w: M.words(a.text) });
+    for (let n = 1; n <= 114; n++) {
+      const name = (SURAHS.find((x) => x.n === n) || {}).name || 'سُورَةُ ' + H.names[n].name;
+      for (let k = 1; k <= H.names[n].ayahs; k++) { const a = H.ay[H.start[n] + k - 1]; QIDX.push({ s: n, name, k, text: a.u, w: M.words(a.e) }); }
+    }
     return QIDX;
   }
   function lcs(A, B) {
@@ -883,7 +933,7 @@
     const meta = SURAHS.find((x) => x.n === n);
     const blocks = [{ type: 'title', text: s.name }];
     if (s.basmala) blocks.push({ type: 'basmala', text: s.basmala });
-    for (const a of s.ayahs) blocks.push({ type: 'ayah', k: a.k, g: a.g, toks: M.tokenize(a.text) });
+    for (const a of s.ayahs) blocks.push({ type: 'ayah', k: a.k, g: a.g, toks: a.plain ? M.tokenizePair(a.text, a.plain) : M.tokenize(a.text) });
     openReader({ kind: 'quran', ref: n, title: 'سورة ' + shortName(s.name), sub: (meta ? typeAr(meta.type) + ' · ' : '') + AR(s.ayahs.length) + ' آية', blocks, lang: S.lang, pos: o.pos, ayah: o.ayah, restore: o.restore });
   }
   function renderContinue() {
@@ -907,7 +957,7 @@
     const status = $('#vs-status');
     const ensure = async () => {
       if (QIDX) return true;
-      status.textContent = 'جارٍ تحميل نص المصحف للبحث (مرة واحدة فقط)…';
+      status.textContent = 'جارٍ تحميل نص المصحف (مرة واحدة فقط)…';
       try {
         await quranIndex((b) => { if ($('#vs-status')) status.textContent = `جارٍ التحميل… ${AR((b / 1048576).toFixed(1))} م.ب`; });
         status.textContent = '';
@@ -1605,10 +1655,7 @@
   async function offlineCheck() {
     const C = window.ASR && window.ASR.CtcEngine;
     if (C && ctcSupported()) Object.assign(OFF, await C.offline());
-    if (!store.get('quranAll')) {
-      try { const q = await DB.get('kv', 'quran'); if (q && q.length === 114) store.set('quranAll', 1); } catch (e) { /* ignore */ }
-    }
-    OFF.quran = !!store.get('quranAll');
+    OFF.quran = await hafsCached();
     OFF.checked = true;
     markOffReady();
     return OFF;
@@ -1629,9 +1676,9 @@
       await C.ensure(offEmit);
       offEmit('جارٍ حفظ محرّك التشغيل على جهازك…');
       await C.keep();
-      if (!store.get('quranAll')) {
+      if (!(await hafsCached())) {
         offEmit('جارٍ تحميل نص المصحف كاملاً (مرة واحدة)…');
-        await quranIndex((b) => offEmit(`جارٍ تحميل نص المصحف… ${AR((b / 1048576).toFixed(1))} م.ب`));
+        await loadHafs();
       }
       await offlineCheck();
       if (!offlineReady()) throw new Error(!OFF.runtime ? 'لم يُحفظ محرّك التشغيل' : 'لم يكتمل الحفظ');

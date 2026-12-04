@@ -400,4 +400,35 @@ t('توقف مع «المعلّم»: محاولتان للكلمة نفسها ل
   assert.strictEqual(s.state[4], 'ok'); assert.strictEqual(s.pos, 5);
 });
 
+/* ---------- رسم مصحف المدينة مع النص الإملائي ---------- */
+const HAFS = require('fs').readFileSync(require('path').join(__dirname, '../data/quran-hafs.txt'), 'utf8').split('\n').filter((l) => l && l[0] !== '#').map((l) => l.split('|'));
+t('نص المصحف المضمَّن: ٦٢٣٦ آية، وكل كلمة عثمانية تقابل نصّها الإملائي', () => {
+  assert.strictEqual(HAFS.length, 6236);
+  let joined = 0;
+  for (const [, , u, e] of HAFS) {
+    const P = M.tokenizePair(u, e);
+    assert.strictEqual(P.length, M.tokenize(u).length);
+    assert.strictEqual(P.map((x) => x.n).join(''), e.split(/\s+/).map(M.norm).join(''));
+    if (P.length !== e.split(/\s+/).length) joined++;
+  }
+  assert.ok(joined > 50 && joined < 80, joined);
+  const p = M.tokenizePair('أَوَلَا يَعۡلَمُونَ أَنَّ ٱللَّهَ', 'أو لا يعلمون أن الله');
+  assert.deepStrictEqual(p.map((x) => x.n), ['اولا', 'يعلمون', 'ان', 'الله']);
+  assert.strictEqual(M.tokenizePair('۞ إِنَّ ٱللَّهَ', 'إن الله')[0].disp, '۞ إِنَّ');
+});
+
+t('التسميع على رسم المصحف: ما يكتبه التعرّف بالإملاء يُقبل كلمةً كلمة (سور كاملة، بدقة عالية)', () => {
+  const g0 = { 2: 7, 18: 2140, 36: 3705, 67: 5241 };
+  const cnt = { 2: 286, 18: 110, 36: 83, 67: 30 };
+  for (const n of Object.keys(g0)) {
+    const ay = HAFS.slice(g0[n], g0[n] + cnt[n]);
+    const T = ay.flatMap(([, , u, e]) => M.tokenizePair(u, e));
+    const s = new M.Session(T, { strictness: 'high', uthmani: true });
+    const said = ay.map(([, , , e]) => e).join(' ').split(' ');
+    for (let i = 0; i < said.length; i += 7) s.feed(said.slice(i, i + 7).join(' '));
+    assert.ok(s.done, n);
+    assert.strictEqual(s.stats().err, 0, `${n}: ${s.state.map((x, i) => (x !== 'ok' ? T[i].disp : '')).filter(Boolean).slice(0, 5)}`);
+  }
+});
+
 console.log(`\n${pass} passed`);

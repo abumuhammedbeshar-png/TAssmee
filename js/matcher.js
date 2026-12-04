@@ -62,15 +62,47 @@
   function tokenize(text) {
     const out = [];
     const raw = String(text || '').normalize('NFKC').split(/\s+/);
+    let pre = ''; // علامة بلا حروف في أول النص (مثل ۞) تُلحق بالكلمة التالية
     for (const t of raw) {
       if (!t) continue;
       const n = norm(t);
       if (!n) {
         if (out.length) out[out.length - 1].disp += ' ' + t;
+        else pre += t + ' ';
         continue;
       }
-      out.push({ disp: t, n });
+      out.push({ disp: pre + t, n });
+      pre = '';
     }
+    return out;
+  }
+
+  /**
+   * كلمات آية بالرسم العثماني (للعرض) مع نصّها الإملائي (للمطابقة): التعرّف على الكلام يكتب بالإملاء
+   * («الصلاة» لا «ٱلصَّلَوٰةَ»)، فنقارن به. وحين يختلف عدد الكلمات («أَوَلَا» = «أو لا») نحاذي بينهما.
+   * الرسم العثماني نفسه لا يُغيَّر.
+   */
+  function tokenizePair(disp, plain) {
+    const U = tokenize(disp);
+    if (!plain) return U;
+    const E = String(plain).split(/\s+/).map(norm).filter(Boolean);
+    if (E.length === U.length) return U.map((t, i) => ({ disp: t.disp, n: E[i] }));
+    // محاذاة: كل كلمة عثمانية تقابل كلمة إملائية أو كلمتين أو ثلاثاً متتالية
+    const m = U.length, k = E.length, INF = 1e9;
+    const D = Array.from({ length: m + 1 }, () => new Array(k + 1).fill(INF));
+    const B = Array.from({ length: m + 1 }, () => new Array(k + 1).fill(0));
+    D[0][0] = 0;
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= k; j++) {
+        for (let w = 1; w <= 3 && w <= j; w++) {
+          const c = D[i - 1][j - w] + (1 - sim(U[i - 1].n, E.slice(j - w, j).join(''))) + (w - 1) * 0.05;
+          if (c < D[i][j]) { D[i][j] = c; B[i][j] = w; }
+        }
+      }
+    }
+    if (D[m][k] >= INF || D[m][k] / m > 0.45) return U; // لا تتقابلان: نكتفي بالرسم العثماني
+    const out = new Array(m);
+    for (let i = m, j = k; i > 0; i--) { const w = B[i][j]; out[i - 1] = { disp: U[i - 1].disp, n: E.slice(j - w, j).join('') }; j -= w; }
     return out;
   }
 
@@ -641,7 +673,7 @@
     }
   }
 
-  const api = { norm, tokenize, words, lev, sim, align, Session, STRICTNESS };
+  const api = { norm, tokenize, tokenizePair, words, lev, sim, align, Session, STRICTNESS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Matcher = api;
 })(typeof window !== 'undefined' ? window : globalThis);
