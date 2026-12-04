@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 17; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 18; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -192,7 +192,7 @@
   let toastT = 0;
   function toast(msg, ms) {
     const t = $('#toast');
-    const dock = !$('#reader').hidden ? $('#reader .dock') : $('#bookview').hidden ? $('.tabbar') : null;
+    const dock = !$('#quiz').hidden ? $('#qz-foot') : !$('#reader').hidden ? $('#reader .dock') : $('#bookview').hidden ? $('.tabbar') : null;
     t.style.bottom = (dock ? dock.offsetHeight + 14 : 24) + 'px';
     t.textContent = msg; t.classList.add('on');
     clearTimeout(toastT);
@@ -227,16 +227,18 @@
     $$('.tabbar button').forEach((b) => { if (b.dataset.go === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     if (tab === 'books') renderBooks();
     if (tab === 'progress') renderProgress();
+    if (tab === 'quiz' && window.Quiz && Quiz.renderTab) Quiz.renderTab();
     window.scrollTo(0, 0);
     if (window.Guide && (tab === 'books' || tab === 'progress')) Guide.tips(tab);
+    if (window.Guide && tab === 'quiz') Guide.tips('quizTab');
   }
 
   // زر الرجوع في الجوال يغلق الشاشة المفتوحة بدل الخروج من التطبيق
   let navDepth = 0;
-  const topOpen = () => !$('#reader').hidden || !$('#bookview').hidden || !$('#admin').hidden;
+  const topOpen = () => !$('#reader').hidden || !$('#bookview').hidden || !$('#admin').hidden || !$('#quiz').hidden;
   function pushNav() { try { history.pushState({ d: ++navDepth }, ''); } catch (e) { /* ignore */ } }
   function navBack() { if (navDepth > 0) history.back(); else closeTop(); }
-  function closeTop() { if (!$('#reader').hidden) closeReader(); else if (!$('#admin').hidden) closeAdmin(); else if (!$('#bookview').hidden) closeBook(); }
+  function closeTop() { if (!$('#quiz').hidden) Quiz.requestClose(); else if (!$('#reader').hidden) closeReader(); else if (!$('#admin').hidden) closeAdmin(); else if (!$('#bookview').hidden) closeBook(); }
   window.addEventListener('popstate', () => {
     if (!$('#sheet').hidden) { closeSheet(); if (topOpen()) { try { history.pushState({ d: navDepth }, ''); } catch (e) { /* ignore */ } } return; }
     navDepth = Math.max(0, navDepth - 1);
@@ -737,6 +739,15 @@
     SESS = null;
     return rec;
   }
+  /** نتيجة درس من التمارين: تُحفظ مع الجلسات (للسلسلة والسجل) وتُرفع إلى الحساب */
+  async function saveQuiz(rec) {
+    await DB.put('sessions', rec.id, rec);
+    SESS = null;
+    if (window.Cloud && Cloud.user) Cloud.logSession(rec).catch(() => {});
+    else countGuestSession(Object.assign({}, rec, { judged: 99 }));
+    refreshMemo();
+    return rec;
+  }
   /** جلسة لم تكتمل كتابتها قبل إغلاق التطبيق: نحفظها عند التشغيل التالي */
   async function flushPending() {
     const rec = store.get('pending', null);
@@ -776,7 +787,10 @@
       <div class="sumgrid"><div><b>${AR(st.ok)}</b><span>صحيحة</span></div><div><b>${AR(st.err)}</b><span>أخطاء</span></div><div><b>${AR(st.hint)}</b><span>تلميحات</span></div><div><b>${fmtDur(dur)}</b><span>المدة</span></div></div>
       ${errs.length ? `<h3 style="font-size:16px">راجع هذه الكلمات</h3><ul class="errs">${errs.slice(0, 60).map((i) => `<li><button data-jump="${i}"><span class="exp">${esc(R.words[i].disp)}</span><span class="got">${R.sess.heard[i] ? 'سمعتُ: ' + esc(R.sess.heard[i]) : 'لم تُقرأ'}</span></button></li>`).join('')}</ul>` : ''}
       <div class="row"><button class="btn ghost" id="s-again"><svg><use href="#i-redo"/></svg>أعد التسميع</button><button class="btn primary" id="s-done">تم</button></div>
+      ${R.kind === 'quran' && window.Quiz ? '<button class="btn ghost wide" id="s-quiz" style="margin-top:8px"><svg><use href="#i-target"/></svg>تمرّن على هذه السورة بأسئلة</button>' : ''}
       ${trialNoteHTML()}`);
+    const sq = $('#s-quiz');
+    if (sq) { const n = R.ref; sq.onclick = () => { closeSheet(); navBack(); setTimeout(() => Quiz.surahSheet(n), 400); }; }
     $('#s-again').onclick = () => { closeSheet(); resetReader(); };
     $('#s-done').onclick = closeSheet;
     $$('[data-jump]').forEach((b) => { b.onclick = () => { closeSheet(); flashWord(+b.dataset.jump); }; });
@@ -1413,7 +1427,16 @@
     }
     return m;
   }
-  async function refreshMemo() { MEMO = computeMemo(await sessions()); renderSurahs(); }
+  async function refreshMemo() {
+    const ss = await sessions();
+    MEMO = computeMemo(ss);
+    // الإتقان من النتائج كلها (التسميع والتمارين): «محفوظة» من ٨٥٪
+    if (window.Quiz && Quiz.mastery) {
+      const ms = Quiz.mastery(ss, store.get('quiz', {}) || {});
+      for (const n of Object.keys(ms)) MEMO[n] = { pct: ms[n].score, done: ms[n].score >= 85 };
+    }
+    renderSurahs();
+  }
   const dayKey = (t) => { const d = new Date(t); return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); };
   function streakText(n) {
     if (!n) return 'ابدأ اليوم سلسلة أيام المراجعة';
@@ -1426,12 +1449,13 @@
     const ss = await sessions();
     const byDay = {};
     let words = 0, ok = 0;
-    for (const s of ss) { const k = dayKey(s.date); byDay[k] = (byDay[k] || 0) + s.judged; words += s.judged; ok += s.ok; }
+    const active = new Set(); // أيام فيها تسميع أو تمرين
+    for (const s of ss) { const k = dayKey(s.date); active.add(k); if (s.kind === 'quiz') continue; byDay[k] = (byDay[k] || 0) + s.judged; words += s.judged; ok += s.ok; }
     const today = byDay[dayKey(Date.now())] || 0;
     let streak = 0;
     const d = new Date();
-    if (!byDay[dayKey(d)]) d.setDate(d.getDate() - 1);
-    while (byDay[dayKey(d)]) { streak++; d.setDate(d.getDate() - 1); }
+    if (!active.has(dayKey(d))) d.setDate(d.getDate() - 1);
+    while (active.has(dayKey(d))) { streak++; d.setDate(d.getDate() - 1); }
     const pct = Math.min(100, Math.round((today / S.goal) * 100));
     $('#today').innerHTML = `<div class="ring">${ringSVG(pct, 'var(--gold)', 'rgb(255 255 255 / .16)')}<div class="c"><b>${AR(today)}</b><span>من ${AR(S.goal)} كلمة</span></div></div>` +
       `<div><h1>${pct >= 100 ? 'أتممت هدف اليوم' : 'هدف اليوم'}</h1><p>${streakText(streak)}</p></div>`;
@@ -1439,18 +1463,22 @@
     const names = ['أحد', 'إثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة', 'سبت'];
     for (let i = 6; i >= 0; i--) { const x = new Date(); x.setDate(x.getDate() - i); days.push({ v: byDay[dayKey(x)] || 0, n: names[x.getDay()], t: i === 0 }); }
     const max = Math.max(S.goal, ...days.map((x) => x.v));
-    const memo = computeMemo(ss);
+    await refreshMemo();
+    const memo = MEMO;
     const done = Object.keys(memo).filter((k) => memo[k].done).map(Number).sort((a, b) => a - b);
+    const lvl = window.Quiz && Quiz.progressHTML ? await Quiz.progressHTML() : '';
     const sname = (n) => { const s = SURAHS.find((x) => x.n === n); return s ? shortName(s.name) : 'سورة ' + AR(n); };
     const when = (t) => new Date(t).toLocaleString('ar-u-nu-arab', { weekday: 'long', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
-    $('#progress').innerHTML = `
+    $('#progress').innerHTML = `${lvl}
+      <h2 class="sec">التسميع</h2>
       <div class="stats"><div class="stat"><b>${AR(streak)}</b><span>أيام متتالية</span></div><div class="stat"><b>${AR(words)}</b><span>كلمة سمّعتها</span></div><div class="stat"><b>${AR(words ? Math.round((ok / words) * 100) : 0)}٪</b><span>متوسط الدقة</span></div></div>
       <h2 class="sec">آخر سبعة أيام</h2>
       <div class="week">${days.map((x) => `<div class="${x.t ? 't' : ''}" title="${AR(x.v)} كلمة"><i style="height:${Math.max(3, Math.round((x.v / max) * 96))}px"></i><span>${x.n}</span></div>`).join('')}</div>
       <h2 class="sec">السور المحفوظة · ${AR(done.length)} من ١١٤</h2>
-      ${done.length ? `<div class="chipsrow">${done.map((n) => `<span class="mchip">${esc(sname(n))}</span>`).join('')}</div>` : '<p class="note">سمّع سورة كاملة والنص مخفيّ بدقة ٩٠٪ فأكثر لتُحسب محفوظة.</p>'}
+      ${done.length ? `<div class="chipsrow">${done.map((n) => `<span class="mchip">${esc(sname(n))}</span>`).join('')}</div>` : '<p class="note">تُحسب السورة محفوظة إذا بلغ إتقانها ٨٥٪: سمّعها كاملة والنص مخفيّ، وتمرّن عليها.</p>'}
       <h2 class="sec">آخر الجلسات</h2>
-      ${ss.length ? `<ul class="hist">${ss.slice(0, 15).map((s) => `<li><span class="acc ${s.accuracy >= 90 ? 'g' : s.accuracy >= 70 ? 'm' : 'b'}">${AR(s.accuracy)}٪</span><div><b>${esc(s.title)}</b><span>${esc(when(s.date))} · ${AR(s.judged)} كلمة${s.err ? ' · ' + AR(s.err) + ' أخطاء' : ''}${s.hidden ? ' · النص مخفي' : ''}</span></div></li>`).join('')}</ul>` : '<p class="note">لا توجد جلسات بعد. افتح سورة أو كتاباً وابدأ التسميع.</p>'}`;
+      ${ss.length ? `<ul class="hist">${ss.slice(0, 15).map((s) => `<li><span class="acc ${s.accuracy >= 90 ? 'g' : s.accuracy >= 70 ? 'm' : 'b'}">${AR(s.accuracy)}٪</span><div><b>${esc(s.title)}</b><span>${esc(when(s.date))} · ${s.kind === 'quiz' ? `${AR(s.qn || 0)} أسئلة · +${AR(s.xp || 0)} نقطة` : `${AR(s.judged)} كلمة${s.err ? ' · ' + AR(s.err) + ' أخطاء' : ''}${s.hidden ? ' · النص مخفي' : ''}`}</span></div></li>`).join('')}</ul>` : '<p class="note">لا توجد جلسات بعد. افتح سورة أو كتاباً وابدأ التسميع.</p>'}`;
+    if (window.Quiz && Quiz.bindProgress) Quiz.bindProgress($('#progress'));
   }
 
   /* ================= الإعدادات ================= */
@@ -2120,6 +2148,17 @@
     if (!Cloud || !Cloud.configured || !Cloud.requireLogin || store.get('lastUser', null) || trialOpen()) maybeAutoResume();
     renderGuestNote();
     refreshMemo();
+    if (window.Quiz && Quiz.init) Quiz.init({
+      store, DB, M, AR, esc, toast, openSheet, closeSheet, buzz, micError,
+      sessions, surahs: () => SURAHS, shortName, getSurah, openSurah: (n) => openSurah(n),
+      needAccount, trialGate, pushNav, navBack, goTab: go, settings: () => S,
+      canVoice: () => canListen('quran') && (navigator.onLine || engineFor('quran') === 'ctc'),
+      makeListener: (h) => makeListener('quran', Object.assign({ lang: S.lang }, h)),
+      needsConsent: () => needsConsent('quran'),
+      askModelDownload: (go2) => askModelDownload(go2, 'quran'),
+      effStrict: () => effStrict('quran'),
+      saveQuiz,
+    });
     if (window.Guide) Guide.maybeTour();
     offlineCheck().then(() => { renderOffNote(); if (!navigator.onLine) onNetChange(); });
     addEventListener('offline', onNetChange);

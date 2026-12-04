@@ -1,0 +1,124 @@
+// اختبارات التمارين التفاعلية ومستوى الحفظ: node tests/quiz.test.js
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const M = require('../js/matcher.js');
+globalThis.Matcher = M;
+const Q = require('../js/quiz.js');
+let pass = 0;
+const t = (name, fn) => { try { fn(); pass++; console.log('✓', name); } catch (e) { console.log('✗', name, '\n   ', e.message); process.exitCode = 1; } };
+const FX = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/quran-sample.json'), 'utf8')).surahs;
+const mk = (n) => ({ n: +n, name: 'سورة ' + n, ayahs: FX[n].map((a) => ({ k: a.k, g: a.g, text: a.text })) });
+
+t('المقاطع تغطي آيات السورة كلها بالترتيب، من ٣ آيات فأكثر (إلا السور القصيرة)', () => {
+  for (const n of Object.keys(FX)) {
+    const s = mk(n), sg = Q.segments(s.ayahs);
+    assert.deepStrictEqual(sg.flatMap((x) => x.ayahs.map((a) => a.k)), s.ayahs.map((a) => a.k));
+    if (s.ayahs.length >= 6) assert.ok(sg.every((x) => x.ayahs.length >= 3 || x.words >= 30), n + ' ' + sg.map((x) => x.ayahs.length));
+    assert.ok(sg.every((x) => x.ayahs.length <= 12));
+  }
+});
+
+t('كل سؤال سليم: إجابة واحدة صحيحة بين بدائل مختلفة، وتحقّق صحيح وخاطئ', () => {
+  let total = 0;
+  const types = {};
+  for (const n of Object.keys(FX)) {
+    const s = mk(n);
+    for (const seg of Q.segments(s.ayahs)) {
+      for (let seed = 1; seed <= 12; seed++) {
+        const L = Q.buildLesson(s, seg, { seed, level: seed % 3, voice: seed % 2 === 0 });
+        assert.ok(L.length >= 8, `${n}:${seg.from} lesson too short ${L.length}`);
+        assert.strictEqual(new Set(L.map((q) => q.key)).size, L.length, 'duplicate question');
+        for (const q of L) {
+          total++; types[q.type] = (types[q.type] || 0) + 1;
+          if (q.choices) {
+            const ns = q.choices.map((c) => c.n);
+            assert.strictEqual(new Set(ns).size, ns.length, 'choices not distinct ' + JSON.stringify(ns));
+            assert.strictEqual(ns.filter((x) => x === q.answer).length, 1, 'answer not exactly once');
+            assert.ok(q.choices.length >= 3);
+            assert.ok(Q.check(q, q.answer));
+            assert.ok(!Q.check(q, ns.find((x) => x !== q.answer)));
+          } else if (q.type === 'arrange') {
+            assert.deepStrictEqual(q.bank.map((b) => b.n).sort(), q.answer.slice().sort());
+            assert.ok(Q.check(q, q.answer));
+            assert.ok(!Q.check(q, q.bank.map((b) => b.n)) || q.bank.map((b) => b.n).join() === q.answer.join());
+          } else if (q.type === 'recite') {
+            assert.ok(Q.check(q, { ok: q.answer.length, total: q.answer.length }));
+            assert.ok(!Q.check(q, { ok: 1, total: 4 }));
+          }
+        }
+      }
+    }
+  }
+  for (const k of ['next', 'missing', 'arrange', 'nextAyah', 'recite']) assert.ok(types[k] > 20, k + ' ' + types[k]);
+  console.log('    ', total, 'سؤالاً', JSON.stringify(types));
+});
+
+t('البديل لا يصلح مكان الكلمة في سياقها (المتشابهات)', () => {
+  const s = mk('55'); // «فبأي آلاء ربكما تكذبان» تتكرر
+  for (let seed = 1; seed <= 40; seed++) {
+    const L = Q.buildLesson(s, Q.segments(s.ayahs)[1], { seed });
+    for (const q of L) {
+      if (q.type === 'nextAyah') assert.ok(!/^فباي الاء ربكما تكذبان$/.test(M.words(q.prompt).join(' ')), 'repeated ayah as prompt');
+      if (q.type === 'next' && q.before.length >= 2 && M.norm(q.before[q.before.length - 1]) === 'ربكما') assert.ok(q.choices.filter((c) => c.n === 'تكذبان').length === 1);
+    }
+  }
+});
+
+t('المستويات: ١٠٠ نقطة للمستوى الثاني ثم تزيد ٥٠', () => {
+  assert.strictEqual(Q.levelOf(0).level, 1);
+  assert.strictEqual(Q.levelOf(99).level, 1);
+  assert.strictEqual(Q.levelOf(100).level, 2);
+  assert.strictEqual(Q.levelOf(250).level, 3);
+  assert.strictEqual(Q.levelOf(249).level, 2);
+  for (let x = 0; x < 5000; x += 37) { const l = Q.levelOf(x); assert.ok(l.cur >= 0 && l.cur < l.need && l.pct >= 0 && l.pct <= 100); }
+});
+
+t('النقاط: التمارين + التسميع (المخفي أكثر)، ونقاط اليوم', () => {
+  const now = Date.now();
+  const ss = [{ kind: 'quran', ok: 30, hidden: true, date: now }, { kind: 'quran', ok: 50, hidden: false, date: now - 3 * 86400000 }, { kind: 'quiz', ok: 0, date: now }];
+  const x = Q.xpTotals(ss, { xp: 120, days: { [Q.dayKey(now)]: 40 } });
+  assert.strictEqual(x.total, 120 + 10 + 10);
+  assert.strictEqual(x.today, 40 + 10);
+});
+
+t('الإتقان من النتائج: التسميع المخفي الكامل يرفعه، والجزئي أو الظاهر أقل، والتمارين وحدها حتى ٩٠', () => {
+  const now = Date.now();
+  const m1 = Q.mastery([{ kind: 'quran', ref: 112, total: 15, judged: 15, accuracy: 100, hidden: true, date: now }], {}, now);
+  assert.strictEqual(m1[112].score, 100);
+  const m2 = Q.mastery([{ kind: 'quran', ref: 67, total: 337, judged: 60, accuracy: 100, hidden: true, date: now }], {}, now);
+  assert.ok(m2[67].score < 25, m2[67].score);
+  const m3 = Q.mastery([{ kind: 'quran', ref: 112, total: 15, judged: 15, accuracy: 100, hidden: false, date: now }], {}, now);
+  assert.strictEqual(m3[112].score, 70);
+  const st = { sw: { 112: 15 } };
+  for (let i = 0; i < 10; i++) Q.record(st, '112:1-4', true, 15);
+  const m4 = Q.mastery([], st, now);
+  assert.strictEqual(m4[112].score, 90);
+  for (let i = 0; i < 10; i++) Q.record(st, '112:1-4', false, 15);
+  assert.ok(Q.mastery([], st, now)[112].score < 50);
+  assert.strictEqual(Q.memoLabel(90), 'محفوظة');
+});
+
+t('مستوى الحفظ: جزء عمّ كاملاً ≈ جزء واحد، ولا شيء = لم يُحدَّد', () => {
+  const mast = {};
+  for (let n = 78; n <= 114; n++) mast[n] = { score: 95 };
+  const s = Q.summary(mast);
+  assert.ok(Math.abs(s.juz - 1) < 0.05, s.juz);
+  assert.strictEqual(s.memorized, 37);
+  assert.strictEqual(s.tier, 'متوسط');
+  assert.ok(s.perJuz[29] > 0.99 && s.perJuz[0] === 0);
+  assert.strictEqual(Q.summary({}).tier, 'لم يُحدَّد بعد');
+  const all = {}; for (let n = 1; n <= 114; n++) all[n] = { score: 100 };
+  assert.ok(Math.abs(Q.summary(all).juz - 30) < 0.01);
+  assert.strictEqual(Q.summary(all).tier, 'حافظ للقرآن');
+});
+
+t('بيانات الأجزاء: ٣٠ جزءاً متقاربة الحجم، ومجموع السور = المجموع', () => {
+  const js = Q.JUZ_SIZE.slice(1);
+  assert.strictEqual(js.length, 30);
+  assert.ok(Math.max(...js) / Math.min(...js) < 1.25);
+  assert.strictEqual(Q.SIZE.length, 114);
+  assert.strictEqual(js.reduce((a, b) => a + b, 0), Q.TOTAL);
+});
+
+console.log(`\n${pass} passed`);
