@@ -53,9 +53,14 @@
   /* ---------- أحداث «تلاوة» ← حكم على الكلمات ----------
    * position: الكلمة التي يقرؤها الآن (observed[0].word) وما غطّاه صوته (span)
    * checker:  خطأ مشتبه (suspected) ثم مؤكد (confirmed) أو صحّحه القارئ (resolved) أو غير واضح (uncertain)
-   * نعتمد الكلمة صحيحة حين يتجاوزها القارئ بكلمة (lag) ولا خطأ مفتوحاً عندها، والخطأ فور تأكيده.
+   * الوقت هنا وقت الصوت (م.ث منذ بداية الجلسة) لا وقت الساعة: إن تأخّر الجهاز في المعالجة لا نسبق «تلاوة» بالحكم.
+   * - الكلمة صحيحة حين يتجاوزها القارئ بكلمة، أو يمضي على تجاوزها HOLD م.ث من الصوت دون اشتباه، ولا خطأ مفتوح عندها.
+   * - الخطأ يُرسل فور تأكيده، ومعه كل ما قبله (رصده «تلاوة» بعد أن طابق ما قبله، وإن تأخّر المتتبّع عنه).
+   * - الكلمة الناقصة: نُنبّه حين يتجاوزها القارئ بكلمتين دون أن يعود إليها، ولا ننتظر آيتين حتى تأكيدها.
    * في وضع «التوقف»: نرسل الخطأ مرة واحدة، ثم لا جديد حتى يعود القارئ إلى الكلمة ويقرأها صحيحة ويتجاوزها،
    * أو يخطئ فيها من جديد (قراءة جديدة لها حكم جديد في «تلاوة»). */
+  const HOLD = 350;   // م.ث من الصوت بعد تجاوز الكلمة: يكفي «تلاوة» ليشتبه فيها إن كانت خطأ
+  const SETTLE = 700; // وقفة: لم يتغيّر موضع القارئ منذ ٠٫٧ ث من الصوت
   class Adapter {
     constructor(map, o) {
       o = o || {};
@@ -63,15 +68,22 @@
       this.lag = o.lag == null ? 1 : o.lag;
       this.stale = o.stale || 8; // خطأ مشتبه لم يُحسم وقد تجاوزه القارئ بثماني كلمات: لا يحبس ما بعده
       this.head = -1;
-      this.open = new Map(); // id → {g, cls}
-      this.errs = new Map(); // g → {id, cls, heard, sent, left, back}
+      this.headT = 0;        // وقت آخر تغيّر في موضع القارئ
+      this.clock = 0;        // ما عالجه «تلاوة» من الصوت حتى الآن
+      this.passT = new Map(); // كلمة ← وقت تجاوزها
+      this.reachT = new Map(); // كلمة ← وقت بلوغها (للتشخيص)
+      this.open = new Map(); // id → {g, cls, t, ev}
+      this.errs = new Map(); // g → {id, cls, heard, sent, left, back, …أوقات}
       this.seen = new Set();
       this.unsure = new Set(); // حكم عليها «تلاوة» بأنها غير واضحة: «لم تُتحقَّق» لا «صحيحة»
       this.notes = [];
+      this.diag = [];
     }
+    tick(ms) { if (ms > this.clock) this.clock = ms; }
     feed(events) {
       for (const ev of events || []) {
         if (!ev) continue;
+        if (ev.timeMs > this.clock) this.clock = ev.timeMs;
         if (ev.type === 'position') this._pos(ev);
         else if (ev.type === 'checker') this._chk(ev);
       }
@@ -82,22 +94,28 @@
       if (!c) return;
       const g = this.map(c.word);
       if (g < 0) return;
+      const t = ev.timeMs || this.clock;
       let s = c.span ? this.map(c.span.start) : -1;
       if (s < 0 || s > g) s = g;
       s = Math.max(s, g - 400);
-      for (let k = s; k <= g; k++) this.seen.add(k);
+      for (let k = s; k <= g; k++) { this.seen.add(k); if (!this.reachT.has(k)) this.reachT.set(k, t); }
       for (const [k, e] of this.errs) {
         if (g > k) e.left = true;
         else if (e.left) e.back = true; // تجاوزها ثم عاد إليها (أو إلى ما قبلها) ليقرأها من جديد
       }
-      this.head = g;
+      if (g !== this.head) {
+        if (g > this.head) { for (let k = Math.max(0, this.head, s); k < g; k++) if (!this.passT.has(k)) this.passT.set(k, t); }
+        else for (const k of [...this.passT.keys()]) if (k >= g) this.passT.delete(k); // عاد ليعيد: يُحسب تجاوزها من جديد
+        this.head = g; this.headT = t;
+      }
     }
     _chk(ev) {
       const g = this.map(ev.location);
       if (g < 0) return;
       const cls = ev.errorClass;
       if (ev.state === 'suspected') {
-        this.open.set(ev.id, { g, cls });
+        const was = this.open.get(ev.id);
+        this.open.set(ev.id, { g, cls, t: was ? was.t : (ev.timeMs || this.clock), ev });
         if (ev.due && (cls === 'omitted_word' || cls === 'skipped_passage')) this._decide(ev, g);
       } else if (ev.state === 'confirmed') this._decide(ev, g);
       else if (ev.state === 'resolved' || ev.state === 'uncertain') {
@@ -109,40 +127,62 @@
       }
     }
     _decide(ev, g) {
+      const o = this.open.get(ev.id);
       this.open.delete(ev.id);
       if (ev.errorClass === 'added_word') { this.notes.push({ type: 'added', g, heard: heardText(ev.observed) }); return; }
       const old = this.errs.get(g);
       if (old && old.id === ev.id) return; // «مستحق» ثم «مؤكد» للخطأ نفسه
       this.unsure.delete(g);
-      this.errs.set(g, { id: ev.id, cls: ev.errorClass, heard: heardText(ev.observed), sent: false, left: this.head > g, back: false });
+      this.errs.set(g, {
+        id: ev.id, cls: ev.errorClass, heard: heardText(ev.observed), sent: false, left: this.head > g, back: false,
+        tReach: this.reachT.get(g), tSusp: o ? o.t : ev.timeMs, tConf: ev.timeMs || this.clock,
+      });
+    }
+    /** تجاوز القارئُ الكلمةَ منذ وقت كافٍ (أو بكلمة كاملة) */
+    _passed(k) {
+      if (k < this.head - this.lag) return true;
+      const t = this.passT.get(k);
+      return t != null && k < this.head && this.clock - t >= HOLD;
     }
     /** ctx: {pos, stop, final, settle} → {judged, pos, preview, notes} */
     batch(ctx) {
       const P = Math.max(0, ctx.pos | 0);
       const stop = !!ctx.stop;
+      const settle = ctx.settle || (this.head >= 0 && this.clock - this.headT >= SETTLE);
+      // كلمة ناقصة مشتبهة تجاوزها القارئ بكلمتين ولم يعد إليها: نُنبّه الآن
+      for (const o of [...this.open.values()]) {
+        if (o.cls === 'omitted_word' && this.head >= o.g + 2 && !this.errs.has(o.g)) this._decide(Object.assign({}, o.ev, { timeMs: this.clock }), o.g);
+      }
       let limit = Infinity;
       for (const o of this.open.values()) {
         if (o.cls === 'added_word' || o.g < P || this.head - o.g > this.stale) continue;
         limit = Math.min(limit, o.g);
       }
       const openAt = (k) => { for (const o of this.open.values()) if (o.g === k && o.cls !== 'added_word') return true; return false; };
-      // أعاد الكلمة صحيحةً وتجاوزها بكلمة دون حكم جديد عليها: زال الخطأ
+      // أعاد الكلمة صحيحةً وتجاوزها دون حكم جديد عليها: زال الخطأ
       for (const [k, e] of this.errs) {
-        if (e.sent && e.back && !openAt(k) && (this.head >= k + 1 + this.lag || (ctx.final && this.head >= k))) this.errs.delete(k);
+        if (e.sent && e.back && !openAt(k) && (this._passed(k) || (ctx.final && this.head >= k))) this.errs.delete(k);
       }
-      // final: انتهت الجلسة (كل خطأ حُسم) · settle: وقفة دون أحداث جديدة، فيُعتمد كل ما قبل الكلمة الجارية
-      const okLim = Math.min(limit, ctx.final ? this.head + 1 : ctx.settle ? this.head : this.head - this.lag);
+      // أول خطأ لم يُرسل: ما قبله طابقه «تلاوة» قبل أن يرصد الخطأ، فيُعتمد معه دون انتظار
+      let floor = -1;
+      for (const [k, e] of this.errs) if (!e.sent && k >= P && (floor < 0 || k < floor)) floor = k;
+      const can = (k) => ctx.final ? k <= this.head : k < floor || this._passed(k) || (settle && k < this.head);
       const judged = [];
-      let k = P;
-      for (; k < limit; k++) {
+      for (let k = P; k < limit; k++) {
         const e = this.errs.get(k);
         if (e) {
-          if (!e.sent) { judged.push({ i: k, st: 'err', heard: e.heard }); e.sent = true; if (stop) { k++; break; } continue; }
+          if (!e.sent) {
+            judged.push({ i: k, st: 'err', heard: e.heard });
+            e.sent = true; e.tSent = this.clock;
+            this.diag.unshift(e); this.diag.length = Math.min(this.diag.length, 8);
+            if (stop) break;
+            continue;
+          }
           if (stop) break; // ما زال ينتظر تصحيحها
           continue;
         }
-        if (k >= okLim) break;
-        judged.push({ i: k, st: this.seen.has(k) && !this.unsure.has(k) ? 'ok' : 'skip' });
+        if (!can(k)) break;
+        judged.push({ i: k, st: (this.seen.has(k) || k < floor) && !this.unsure.has(k) ? 'ok' : 'skip' });
       }
       const notes = this.notes; this.notes = [];
       const last = judged.length ? judged[judged.length - 1].i : P - 1;
@@ -156,6 +196,7 @@
   const cfg = () => (root.TASMEE_CONFIG && root.TASMEE_CONFIG.tilawa) || {};
   const Engine = {
     worker: null, ready: false, loading: null, info: null, fast: true,
+    lag: 0, maxLag: 0, log: [], // للتشخيص: تأخّر المعالجة عن الصوت (م.ث)، وآخر الأخطاء وأوقاتها
     listeners: new Set(), handlers: new Map(), waits: new Map(), seq: 0,
     assets() { return String(cfg().assets || ASSETS).replace(/\/?$/, '/'); },
     tier() { const t = cfg().tier; return t === 'full' ? 'full' : 'lite'; },
@@ -294,7 +335,7 @@
     if (!S) throw err('engine-unsupported');
     class Tap extends S {
       constructor() { super({}); this.constraints = RAW; this.buf = []; }
-      frame(f) { this.buf.push(f); if (this.buf.length >= 6) this.flushAudio(); }
+      frame(f) { this.buf.push(f); if (this.buf.length >= 3) this.flushAudio(); } // كل ٩٠ م.ث
       flushAudio() { if (!this.buf.length) return; const a = concat(this.buf); this.buf = []; onAudio(a); }
     }
     return new Tap();
@@ -320,6 +361,7 @@
           const map = makeMap(ctx);
           if (!ctx.surah || !ctx.ayahs || !ctx.ayahs.length) throw err('engine-run', 'no passage');
           this.adapter = new Adapter(map);
+          this.slow = false; Engine.maxLag = 0;
           this.sess0 = ctx.sess || null;
           const from = map.ayahAt(ctx.pos | 0);
           this.sid = await Engine.start({ surah: +ctx.surah, fromAyah: from, toAyah: Math.max(from, map.lastAyah) }, (m) => this.message(m));
@@ -350,6 +392,12 @@
     }
     message(m) {
       if (m.type === 'events') {
+        if (this.adapter && m.ms) this.adapter.tick(m.ms);
+        if (m.lag != null) {
+          Engine.lag = m.lag; Engine.maxLag = Math.max(Engine.maxLag, m.lag);
+          // الجهاز أبطأ من القراءة: التنبيه يتأخّر بقدر ذلك، فنُعلم القارئ مرة واحدة
+          if (m.lag > 2500 && !this.slow && this.active) { this.slow = true; try { this.onNote({ type: 'slow', lag: m.lag }); } catch (e) { /* ignore */ } }
+        }
         this.handle(m.events, false);
         // وقفة القارئ: لا أحداث جديدة ~١٫٥ ث، فنعتمد ما قرأه قبل الكلمة التي توقف عندها
         clearTimeout(this.settleT);
@@ -364,6 +412,14 @@
       const res = this.adapter.batch({ pos: ctx.pos, stop: ctx.stop, final, settle });
       const W = ctx.words || [];
       const said = (list) => list.map((i) => (W[i] && (W[i].disp || W[i])) || '').join(' ');
+      for (const j of res.judged) {
+        if (j.st !== 'err') continue;
+        const e = this.adapter.errs.get(j.i);
+        if (!e) continue;
+        const d = (a, b) => (a != null && b != null ? Math.max(0, Math.round(b - a)) : null);
+        Engine.log.unshift({ w: said([j.i]), heard: e.heard, cls: e.cls, susp: d(e.tReach, e.tSusp), conf: d(e.tSusp, e.tConf), sent: d(e.tConf, e.tSent), lag: Math.round(Engine.lag) });
+        Engine.log.length = Math.min(Engine.log.length, 8);
+      }
       if (res.judged.length) this.onFinal({ judged: res.judged, pos: res.pos, text: said(res.judged.filter((j) => j.st === 'ok').map((j) => j.i)), preview: [] });
       for (const n of res.notes) { try { this.onNote(n); } catch (e) { /* ignore */ } }
       if (!final && this.active) this.onPartial({ judged: [], preview: res.preview, text: '' });

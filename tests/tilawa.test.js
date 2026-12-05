@@ -31,8 +31,8 @@ function surah(n) {
 
 // أحداث بصيغة «تلاوة»
 const W = (s, a, w) => ({ surah: s, ayah: a, word: w });
-const pos = (s, a, w, from) => ({ type: 'position', v: 1, timeMs: 0, referenceVersion: 'ref-v3', state: 'locked', expected: W(s, a, w), observed: [{ word: W(s, a, w), span: { start: from || W(s, a, 1), end: W(s, a, w) }, confidence: 0.9, cost: 0, per: 0 }] });
-const chk = (id, state, cls, s, a, w, observed, due) => Object.assign({ type: 'checker', v: 1, id, timeMs: 0, state, errorClass: cls, location: W(s, a, w), observed: observed || '', confidence: 0.9 }, due ? { due: true } : {});
+const pos = (s, a, w, from, ms) => ({ type: 'position', v: 1, timeMs: ms || 0, referenceVersion: 'ref-v3', state: 'locked', expected: W(s, a, w), observed: [{ word: W(s, a, w), span: { start: from || W(s, a, 1), end: W(s, a, w) }, confidence: 0.9, cost: 0, per: 0 }] });
+const chk = (id, state, cls, s, a, w, observed, due, ms) => Object.assign({ type: 'checker', v: 1, id, timeMs: ms || 0, state, errorClass: cls, location: W(s, a, w), observed: observed || '', confidence: 0.9 }, due ? { due: true } : {});
 
 // خط التسميع: أحداث ← محوّل ← جلسة (كما يفعل Listener.handle مع onFinal في app.js)
 function rig(n, stop) {
@@ -41,8 +41,9 @@ function rig(n, stop) {
   const A = new TL.Adapter(map);
   const S = new M.Session(ctx.words, { strictness: 'mid', uthmani: true, stop });
   const log = [];
-  const run = (events, o) => {
+  const run = (events, o, clock) => {
     A.feed(events);
+    if (clock) A.tick(clock);
     const r = A.batch({ pos: S.pos, stop: S.stop, final: o === 'final', settle: o === 'settle' });
     if (!r.judged.length) return null;
     const res = S.apply({ judged: r.judged, pos: r.pos, text: '' });
@@ -156,14 +157,14 @@ t('خطأ مشتبه صحّحه القارئ بنفسه (resolved) لا يُحت
   assert.ok(!r.S.state.includes('err'));
 });
 
-t('تابع وسجّل: كلمة ناقصة تُسجَّل خطأً حين يتجاوزها القارئ (due)، والبقية صحيحة', () => {
+t('تابع وسجّل: كلمة ناقصة تُسجَّل خطأً حين يتجاوزها القارئ بكلمتين، دون انتظار تأكيدها بعد آيتين', () => {
   const r = rig(112, false);
   const x = r.g(1, 3);
   r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 4, W(112, 1, 1)), chk('o1', 'suspected', 'omitted_word', 112, 1, 3)]);
-  r.run([pos(112, 2, 1, W(112, 1, 1)), pos(112, 2, 2, W(112, 1, 1))]);
-  assert.strictEqual(r.S.pos, x, 'لا نتجاوز كلمة ناقصة مشتبهة');
-  r.run([chk('o1', 'suspected', 'omitted_word', 112, 1, 3, '', true), pos(112, 3, 1, W(112, 1, 1))]);
+  assert.strictEqual(r.S.pos, x, 'لا نتجاوز كلمة ناقصة مشتبهة قبل أن يتجاوزها بكلمتين');
+  r.run([pos(112, 2, 1, W(112, 1, 1))]);
   assert.strictEqual(r.S.state[x], 'err');
+  r.run([chk('o1', 'suspected', 'omitted_word', 112, 1, 3, '', true), pos(112, 2, 2, W(112, 1, 1)), pos(112, 3, 1, W(112, 1, 1))]);
   r.run([chk('o1', 'confirmed', 'omitted_word', 112, 1, 3)], 'final');
   assert.strictEqual(r.S.stats().err, 1);
   assert.strictEqual(r.S.state.filter((s) => s === 'ok').length, r.S.pos - 1);
@@ -229,6 +230,63 @@ t('معاينة الكلمات الجارية (ما لم يُعتمد بعد) ت
   const b = r.A.batch({ pos: 0, stop: false });
   assert.deepStrictEqual(b.judged.map((j) => j.i), [0]);
   assert.deepStrictEqual(b.preview, [1, 2]);
+});
+
+t('التأخير: الخطأ يُنبَّه إليه فور تأكيده ولو بقي المتتبّع عند الكلمة الخاطئة (misfit hold)', () => {
+  const r = rig(112, true);
+  const x = r.g(2, 1);
+  r.run([pos(112, 1, 1, null, 100), pos(112, 1, 2, null, 400), pos(112, 1, 3, null, 700), pos(112, 1, 4, null, 1000)]);
+  // المتتبّع ما زال عند آخر الآية الأولى، و«تلاوة» أكّد الخطأ في أول الثانية
+  const res = r.run([chk('e1', 'suspected', 'wrong_word', 112, 2, 1, 'رaب', false, 1500), chk('e1', 'confirmed', 'wrong_word', 112, 2, 1, 'رaب', false, 1700)]);
+  assert.ok(res && res.error === x, JSON.stringify(res));
+  assert.strictEqual(states(r.S, 0, x + 1), 'ok,ok,ok,ok,err');
+  const d = r.A.diag[0];
+  assert.strictEqual(d.tConf - d.tSusp, 200);
+});
+
+t('التأخير: تُعتمد الكلمة بعد ٠٫٣٥ ث من الصوت على تجاوزها، دون انتظار نهاية الكلمة التي بعدها', () => {
+  const r = rig(112, false);
+  r.run([pos(112, 1, 1, null, 0), pos(112, 1, 2, null, 500)]);
+  assert.strictEqual(r.S.pos, 0);
+  r.run([], null, 700);
+  assert.strictEqual(r.S.pos, 0, 'لم يمضِ وقت كافٍ');
+  r.run([], null, 900);
+  assert.strictEqual(r.S.pos, 1);
+  // كلمة طويلة (مدّ) يقرؤها الآن: لا تُعتمد قبل أن يتجاوزها
+  r.run([], null, 1150);
+  assert.strictEqual(r.S.pos, 1);
+  // وقفة: لم يتغيّر موضعه ٠٫٧ ث من الصوت ← يُعتمد ما قبل الكلمة الجارية فقط
+  r.run([pos(112, 1, 3, null, 1200)], null, 1500);
+  assert.strictEqual(r.S.pos, 1);
+  r.run([], null, 1600);
+  assert.strictEqual(r.S.pos, 2);
+  r.run([], null, 1950);
+  assert.strictEqual(r.S.pos, 2, 'الكلمة التي وقف عندها لا تُعتمد قبل أن يتجاوزها أو ينهي');
+  r.run([], 'final');
+  assert.strictEqual(r.S.pos, 3);
+});
+
+t('التأخير: «أحسنت، صحّحتها» بعد ٠٫٣٥ ث من تجاوز الكلمة المعادة، لا بعد كلمتين', () => {
+  const r = rig(112, true);
+  const x = r.g(2, 1);
+  r.run([pos(112, 1, 1, null, 100), pos(112, 1, 2, null, 400), pos(112, 1, 3, null, 700), pos(112, 1, 4, null, 1000), pos(112, 2, 1, null, 1300)]);
+  r.run([pos(112, 2, 2, null, 1600), chk('e1', 'suspected', 'wrong_word', 112, 2, 1, 'رaب', false, 1600), chk('e1', 'confirmed', 'wrong_word', 112, 2, 1, 'رaب', false, 1650)]);
+  assert.strictEqual(r.S.waiting, true);
+  r.run([pos(112, 2, 1, W(112, 2, 1), 2600)]);
+  assert.strictEqual(r.run([pos(112, 2, 2, W(112, 2, 1), 3000)], null, 3200), null, 'لم يمضِ وقت كافٍ بعد');
+  const ok = r.run([], null, 3400);
+  assert.deepStrictEqual(ok.corrected, [x]);
+});
+
+t('التأخير: الكلمة الناقصة في وضع التوقف يُنبَّه إليها حين يتجاوزها بكلمتين', () => {
+  const r = rig(112, true);
+  const x = r.g(1, 3);
+  r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 4, W(112, 1, 1)), chk('o1', 'suspected', 'omitted_word', 112, 1, 3)]);
+  assert.strictEqual(r.S.waiting, false);
+  const res = r.run([pos(112, 2, 1, W(112, 1, 1))]);
+  assert.ok(res && res.error === x, JSON.stringify(res));
+  // «تلاوة» يحسمها لاحقاً: لا تنبيه مكرّر
+  assert.strictEqual(r.run([chk('o1', 'suspected', 'omitted_word', 112, 1, 3, '', true), pos(112, 2, 2, W(112, 1, 1))]), null);
 });
 
 console.log(`\n${pass} passed`);

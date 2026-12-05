@@ -222,7 +222,7 @@
   const CTC_MODEL_URL = 'https://huggingface.co/Hisnlabs/tajweed-v2/resolve/main/onnx/model-int8.onnx';
   const CTC_DATA_URL = 'data/quran-ph.txt?v=1';
   const CtcEngine = {
-    worker: null, ready: false, loading: null, info: null, fast: true, ref: null,
+    worker: null, ready: false, loading: null, info: null, fast: true, ref: null, previewEvery: 20,
     pending: new Map(), id: 0, listeners: new Set(),
     log: [], // للتشخيص: آخر العبارات (ما سُمع، والمتوقع، والحكم)
     async loadRef() {
@@ -381,7 +381,8 @@
           const fast = !!this.engine.fast;
           this.segm = new Segmenter({
             endFrames: fast ? 12 : 17,
-            previewEvery: fast ? 33 : 50,
+            // «المعلّم» يعيد سماع العبارة كل ~٠٫٦ ث كي يصل تنبيه الخطأ أسرع (ويتخطّى المعاينة إن كان مشغولاً)
+            previewEvery: this.engine.previewEvery || (fast ? 33 : 50),
             onSegment: (a, seq) => this.job(a, true, seq),
             onPartial: (a, seq) => this.partial(a, seq),
           });

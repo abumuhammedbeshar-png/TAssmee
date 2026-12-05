@@ -15,6 +15,8 @@ const RATE = 16000;
 
 let T = null, tilawa = null, loading = null, keeping = null;
 let sess = null, sid = 0;
+// ما وصل من الصوت وما عالجه النموذج (عيّنات): الفرق تأخّر الجهاز عن القارئ
+let got = 0, done = 0, lastPost = 0;
 const post = (m) => self.postMessage(m);
 const msg = (e) => String((e && (e.stage ? e.stage + ': ' : '') + ((e.cause && e.cause.message) || e.message)) || e);
 
@@ -96,7 +98,7 @@ self.onmessage = async (e) => {
       if (!tilawa) throw new Error('not loaded');
       // نؤكّد الخطأ فور أن يبدأ القارئ الكلمة التالية (لا بعد ثانيتين ونصف كما هو الافتراضي)
       sess = tilawa.startMemorization({ surah: m.surah, fromAyah: m.fromAyah, toAyah: m.toAyah }, { confirm: { after: 'next-word' } });
-      sid = m.sid;
+      sid = m.sid; got = 0; done = 0; lastPost = 0;
       post({ type: 'started', sid });
     } catch (err) {
       drop();
@@ -104,10 +106,18 @@ self.onmessage = async (e) => {
     }
   } else if (m.type === 'audio') {
     if (!sess || m.sid !== sid || sess.state !== 'active') return;
-    const id = sid;
+    const id = sid, n = m.pcm.length, t0 = Date.now();
+    got += n;
     // الدفعات تُعالَج بالترتيب داخل الجلسة؛ لا ننتظر كل دفعة قبل التي بعدها
     sess.pushAudio(m.pcm, RATE).then((events) => {
-      if (events && events.length) post({ type: 'events', sid: id, events });
+      if (id !== sid) return;
+      done += n;
+      const now = Date.now();
+      // نرسل الأحداث فوراً، ونرسل كل ~٠٫٢٥ ث وقت الصوت المعالَج (ولو بلا أحداث) كي يُعتمد ما تجاوزه القارئ
+      if ((events && events.length) || now - lastPost >= 250) {
+        lastPost = now;
+        post({ type: 'events', sid: id, events: events || [], ms: done / 16, lag: (got - done) / 16, run: now - t0 });
+      }
     }, (err) => {
       if (err && err.name === 'SessionEndedError') return;
       post({ type: 'error', sid: id, message: msg(err) });

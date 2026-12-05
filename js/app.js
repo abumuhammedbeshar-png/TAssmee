@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 20; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 21; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -451,6 +451,7 @@
     if (h && !$('#reader').hidden) { h.textContent = msg; h.classList.remove('on'); }
   }
 
+  const secs = (ms, d) => AR((ms / 1000).toFixed(d)).replace('.', '٫'); // ثوانٍ بفاصلة عربية
   /* ---------- التبديل بين المحرّكات: «المعلّم» و«تلاوة» (وتعرّف المتصفح) ---------- */
   const ENG_INFO = {
     ctc: { t: '«المعلّم»', d: 'يسمع الأصوات ويقارنها بالآية حرفاً حرفاً، ويصحّح بعد كل وقفة قصيرة. نحو ٣٣ م.ب.' },
@@ -781,7 +782,10 @@
       context: () => ({ words: R.words, ayahs: R.kind === 'quran' ? R.ayahs : [], surah: R.kind === 'quran' ? +R.ref : 0, sess: R.sess, pos: R.sess.pos, strict: effStrict(R.kind), stop: R.sess.stop }),
       // «تلاوة»: كلمة زائدة ليست في الآية (لا تُخطّئ كلمة من النص، ننبّه إليها فقط)
       onNote: (n) => {
-        if (R.listener !== L || !R.sess || R.sess.waiting || n.type !== 'added') return;
+        if (R.listener !== L || !R.sess) return;
+        // جهاز أبطأ من القراءة: التنبيه يصل متأخراً بقدر ذلك
+        if (n.type === 'slow') { toast(`«تلاوة» يعالج صوتك أبطأ من قراءتك على هذا الجهاز (متأخر نحو ${secs(n.lag, 1)} ث)، فتصل التنبيهات متأخرة. جرّب «المعلّم» من زر «المحرّك»`, 7000); return; }
+        if (R.sess.waiting || n.type !== 'added') return;
         buzz(40);
         heardBar(`<b>زدتَ كلمة ليست في الآية</b>${n.heard ? ` · سمعتُ: «${esc(n.heard)}»` : ''}`, 'bad');
         R.log = ''; R.holdBar = Date.now() + 1800;
@@ -1720,6 +1724,11 @@
         <p class="note">تجريبي: لا يحكم على التجويد والحركات، بل على الكلمات. والكلمة التي لم يتأكد منها تُعلَّم «لم تُتحقَّق» لا «خطأ». البحث بالتلاوة يستخدم محرّكاً آخر.</p>
         <p class="note" id="eng-st">${esc(T.ready ? `جاهز على جهازك · النموذج ${T.info && T.info.tier === 'full' ? 'الكامل' : 'الخفيف'}` : T.loading ? 'جارٍ التحميل…' : 'لم يُحمَّل بعد.')}</p>
         ${T.ready ? '' : '<button class="btn ghost sm" id="eng-load" type="button">حمّل «تلاوة» الآن</button>'}
+        ${T.log.length || T.maxLag ? `<details class="ctc-log"><summary>تشخيص: سرعة «تلاوة» وآخر الأخطاء</summary>
+          <div class="note">تأخّر المعالجة عن صوتك الآن: ${secs(T.lag, 1)} ث · أقصاه في آخر جلسة: ${secs(T.maxLag, 1)} ث${T.maxLag > 1500 ? ' (جهازك أبطأ من القراءة، فيتأخر التنبيه)' : ''}</div>
+          ${T.log.map((x) => `<div class="note" dir="rtl" style="border-top:1px solid var(--line,#ddd);padding-top:.4em">
+            <div><b>${esc(x.w)}</b> · ${({ wrong_word: 'كلمة خاطئة', omitted_word: 'كلمة ناقصة', skipped_passage: 'مقطع متجاوَز' })[x.cls] || esc(x.cls)}${x.heard ? ` · سُمع: «${esc(x.heard)}»` : ''}</div>
+            <div><small>من بلوغ الكلمة إلى الاشتباه: ${x.susp == null ? '—' : secs(x.susp, 2) + ' ث'} · إلى التأكيد: ${x.conf == null ? '—' : secs(x.conf, 2) + ' ث'} · إلى التنبيه: ${x.sent == null ? '—' : secs(x.sent, 2) + ' ث'} · تأخّر الجهاز: ${secs(x.lag, 1)} ث</small></div></div>`).join('')}</details>` : ''}
         ${swap}${books}<p class="note tl-credit">المصدر: Tilawa (tilawa.dev) · الشيفرة MIT · النموذج CC BY 4.0.</p>`;
       const lb = $('#eng-load');
       if (lb && !T.loading) {
