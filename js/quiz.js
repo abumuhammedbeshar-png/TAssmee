@@ -567,7 +567,7 @@
       },
       onPartial: (text) => { if (L && L.q === q && text) heard(typeof text === 'object' ? text.text || '…' : text); },
       onError: (code, detail) => { stopVoice(); A.micError(code, detail); },
-      context: () => ({ words: q.toks, ayahs: [{ start: 0, k: q.k, g: q.g }], pos: sess.pos, strict: A.effStrict(), stop: false }),
+      context: () => ({ words: q.toks, ayahs: [{ start: 0, k: q.k, g: q.g }], surah: L ? +L.n : 0, sess, pos: sess.pos, strict: A.effStrict(), stop: false }),
       choose: (alts) => sess.bestOf(alts),
       onState: (stt) => { const b = $('#qz-mic'); if (b) b.classList.toggle('on', stt === 'listening' || stt === 'loading'); if (stt === 'loading') heard('لحظة… أجهّز التعرّف'); else if (stt === 'listening' && !sess.stats().judged) heard('أستمع إليك…'); },
       onStatus: (t) => { if (t) heard(t); },

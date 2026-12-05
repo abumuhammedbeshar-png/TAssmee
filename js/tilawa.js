@@ -1,0 +1,393 @@
+/*
+ * tilawa.js — محرّك «تِلاوة» (Tilawa v2) في التطبيق، إلى جانب «المعلّم»
+ *  - Engine: يدير js/tilawa-worker.js (التحميل، الجلسات، الحفظ للعمل دون إنترنت)
+ *  - Adapter: يحوّل أحداث «تلاوة» (الموضع، والأخطاء) إلى حكم على كلمات القارئ بالصيغة التي يفهمها matcher.js
+ *  - Listener: بالواجهة نفسها التي يستعملها التطبيق مع بقية المحرّكات: start() / stop() / onFinal / onPartial / onState / onError
+ * «تلاوة» يتتبّع القراءة صوتاً صوتاً أثناءها (لا ينتظر الوقفة)، ويحكم بنفسه على الخطأ حين يبدأ القارئ الكلمة التالية.
+ */
+(function (root) {
+  'use strict';
+  const RATE = 16000;
+  const CACHE = 'tilawa-models';
+  const ASSETS = 'https://tilawa.dev/v2/';
+  // أحجام النموذجين (MODEL_REGISTRY في @tilawa/core 2.1.0) ومفتاح كلٍّ منهما في ذاكرة «تلاوة»
+  const TIERS = {
+    lite: { key: 'tilawa-v2-lite-c16-l128-int8@1/model.onnx', bytes: 24684101 },
+    full: { key: 'tilawa-v2-full-c16-l128-int8@1/model.onnx', bytes: 67805289 },
+  };
+  const REF_KEY = 'reference/ref-v3.json';
+  const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
+  const fmtMB = (b) => AR(Math.max(1, Math.round(b / 1048576)));
+  const err = (code, m) => Object.assign(new Error(m || code), { code });
+
+  /* ---------- ما سُمع: رموز «تلاوة» الصوتية إلى كتابة عربية تقريبية ---------- */
+  const VOW = { a: 'َ', i: 'ِ', u: 'ُ', A: 'َا', I: 'ِي', U: 'ُو', '|': ' ', '~': '…', 'ں': 'ن' };
+  function heardText(ph) {
+    return String(ph || '').split('').map((c) => (c in VOW ? VOW[c] : c)).join('').replace(/\s+/g, ' ').trim();
+  }
+
+  /* ---------- كلمة «تلاوة» {surah, ayah, word} ← رقم الكلمة في القارئ ----------
+   * مرجع «تلاوة» (نص تنزيل العثماني) يطابق مصحف المدينة في تقسيم الكلمات إلا في ثلاث آيات
+   * يكتبها مصحف المدينة كلمة واحدة: «لَّوۡمَا» (الحجر ٧)، «مَالِيَ» (النمل ٢٠)، «وَمَالِيَ» (يس ٢٢). */
+  const MERGED = { '15:7': 0, '27:20': 3, '36:22': 0 };
+  function makeMap(ctx) {
+    const surah = +ctx.surah || 0;
+    const N = ctx.words ? ctx.words.length : Infinity;
+    const list = ctx.ayahs || [];
+    const by = new Map();
+    list.forEach((a, i) => by.set(+a.k, { start: a.start, end: i + 1 < list.length ? list[i + 1].start : N }));
+    const map = (r) => {
+      if (!r || +r.surah !== surah) return -1;
+      const a = by.get(+r.ayah);
+      if (!a || a.end <= a.start) return -1;
+      let i = (r.word | 0) - 1;
+      const m = MERGED[surah + ':' + r.ayah];
+      if (m != null && i > m) i--;
+      return a.start + Math.max(0, Math.min(a.end - a.start - 1, i));
+    };
+    map.ayahAt = (g) => { let k = list.length ? +list[0].k : 1; for (const a of list) { if (a.start > g) break; k = +a.k; } return k; };
+    map.lastAyah = list.length ? +list[list.length - 1].k : 1;
+    return map;
+  }
+
+  /* ---------- أحداث «تلاوة» ← حكم على الكلمات ----------
+   * position: الكلمة التي يقرؤها الآن (observed[0].word) وما غطّاه صوته (span)
+   * checker:  خطأ مشتبه (suspected) ثم مؤكد (confirmed) أو صحّحه القارئ (resolved) أو غير واضح (uncertain)
+   * نعتمد الكلمة صحيحة حين يتجاوزها القارئ بكلمة (lag) ولا خطأ مفتوحاً عندها، والخطأ فور تأكيده.
+   * في وضع «التوقف»: نرسل الخطأ مرة واحدة، ثم لا جديد حتى يعود القارئ إلى الكلمة ويقرأها صحيحة ويتجاوزها،
+   * أو يخطئ فيها من جديد (قراءة جديدة لها حكم جديد في «تلاوة»). */
+  class Adapter {
+    constructor(map, o) {
+      o = o || {};
+      this.map = map;
+      this.lag = o.lag == null ? 1 : o.lag;
+      this.stale = o.stale || 8; // خطأ مشتبه لم يُحسم وقد تجاوزه القارئ بثماني كلمات: لا يحبس ما بعده
+      this.head = -1;
+      this.open = new Map(); // id → {g, cls}
+      this.errs = new Map(); // g → {id, cls, heard, sent, left, back}
+      this.seen = new Set();
+      this.unsure = new Set(); // حكم عليها «تلاوة» بأنها غير واضحة: «لم تُتحقَّق» لا «صحيحة»
+      this.notes = [];
+    }
+    feed(events) {
+      for (const ev of events || []) {
+        if (!ev) continue;
+        if (ev.type === 'position') this._pos(ev);
+        else if (ev.type === 'checker') this._chk(ev);
+      }
+    }
+    _pos(ev) {
+      if (ev.state !== 'locked') return;
+      const c = ev.observed && ev.observed[0];
+      if (!c) return;
+      const g = this.map(c.word);
+      if (g < 0) return;
+      let s = c.span ? this.map(c.span.start) : -1;
+      if (s < 0 || s > g) s = g;
+      s = Math.max(s, g - 400);
+      for (let k = s; k <= g; k++) this.seen.add(k);
+      for (const [k, e] of this.errs) {
+        if (g > k) e.left = true;
+        else if (e.left) e.back = true; // تجاوزها ثم عاد إليها (أو إلى ما قبلها) ليقرأها من جديد
+      }
+      this.head = g;
+    }
+    _chk(ev) {
+      const g = this.map(ev.location);
+      if (g < 0) return;
+      const cls = ev.errorClass;
+      if (ev.state === 'suspected') {
+        this.open.set(ev.id, { g, cls });
+        if (ev.due && (cls === 'omitted_word' || cls === 'skipped_passage')) this._decide(ev, g);
+      } else if (ev.state === 'confirmed') this._decide(ev, g);
+      else if (ev.state === 'resolved' || ev.state === 'uncertain') {
+        this.open.delete(ev.id);
+        const e = this.errs.get(g);
+        if (e && e.id === ev.id) this.errs.delete(g); // صحّحها القارئ بنفسه، أو لم يكن الحكم واضحاً
+        if (ev.state === 'uncertain' && ev.errorClass !== 'added_word') this.unsure.add(g);
+        else this.unsure.delete(g);
+      }
+    }
+    _decide(ev, g) {
+      this.open.delete(ev.id);
+      if (ev.errorClass === 'added_word') { this.notes.push({ type: 'added', g, heard: heardText(ev.observed) }); return; }
+      const old = this.errs.get(g);
+      if (old && old.id === ev.id) return; // «مستحق» ثم «مؤكد» للخطأ نفسه
+      this.unsure.delete(g);
+      this.errs.set(g, { id: ev.id, cls: ev.errorClass, heard: heardText(ev.observed), sent: false, left: this.head > g, back: false });
+    }
+    /** ctx: {pos, stop, final, settle} → {judged, pos, preview, notes} */
+    batch(ctx) {
+      const P = Math.max(0, ctx.pos | 0);
+      const stop = !!ctx.stop;
+      let limit = Infinity;
+      for (const o of this.open.values()) {
+        if (o.cls === 'added_word' || o.g < P || this.head - o.g > this.stale) continue;
+        limit = Math.min(limit, o.g);
+      }
+      const openAt = (k) => { for (const o of this.open.values()) if (o.g === k && o.cls !== 'added_word') return true; return false; };
+      // أعاد الكلمة صحيحةً وتجاوزها بكلمة دون حكم جديد عليها: زال الخطأ
+      for (const [k, e] of this.errs) {
+        if (e.sent && e.back && !openAt(k) && (this.head >= k + 1 + this.lag || (ctx.final && this.head >= k))) this.errs.delete(k);
+      }
+      // final: انتهت الجلسة (كل خطأ حُسم) · settle: وقفة دون أحداث جديدة، فيُعتمد كل ما قبل الكلمة الجارية
+      const okLim = Math.min(limit, ctx.final ? this.head + 1 : ctx.settle ? this.head : this.head - this.lag);
+      const judged = [];
+      let k = P;
+      for (; k < limit; k++) {
+        const e = this.errs.get(k);
+        if (e) {
+          if (!e.sent) { judged.push({ i: k, st: 'err', heard: e.heard }); e.sent = true; if (stop) { k++; break; } continue; }
+          if (stop) break; // ما زال ينتظر تصحيحها
+          continue;
+        }
+        if (k >= okLim) break;
+        judged.push({ i: k, st: this.seen.has(k) && !this.unsure.has(k) ? 'ok' : 'skip' });
+      }
+      const notes = this.notes; this.notes = [];
+      const last = judged.length ? judged[judged.length - 1].i : P - 1;
+      const preview = [];
+      for (let i = Math.max(P, last + 1); i <= this.head && preview.length < 12; i++) if (!this.errs.has(i)) preview.push(i);
+      return { judged, pos: judged.length ? last + 1 : P, preview, notes };
+    }
+  }
+
+  /* ---------- المحرّك: عامل «تلاوة» ---------- */
+  const cfg = () => (root.TASMEE_CONFIG && root.TASMEE_CONFIG.tilawa) || {};
+  const Engine = {
+    worker: null, ready: false, loading: null, info: null, fast: true,
+    listeners: new Set(), handlers: new Map(), waits: new Map(), seq: 0,
+    assets() { return String(cfg().assets || ASSETS).replace(/\/?$/, '/'); },
+    tier() { const t = cfg().tier; return t === 'full' ? 'full' : 'lite'; },
+    bytes() { return TIERS[this.tier()].bytes; },
+    supported() { return !!(root.Worker && root.WebAssembly && root.caches); },
+    ensure(onStatus) {
+      if (this.ready) return Promise.resolve(this.info);
+      if (onStatus) this.listeners.add(onStatus);
+      if (!this.loading) {
+        try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* ignore */ }
+        this.loading = new Promise((res, rej) => {
+          let w;
+          try { w = new Worker(new URL('js/tilawa-worker.js', root.location.href), { type: 'module' }); } catch (e) { rej(err('engine-unsupported')); return; }
+          this.worker = w;
+          this.emit('جارٍ تجهيز «تلاوة»…');
+          const ref = { loaded: 0, total: 0 };
+          w.onmessage = (e) => {
+            const m = e.data || {};
+            if (m.type === 'progress') {
+              if (m.stage === 'reference') { ref.loaded = m.loaded || 0; ref.total = m.total || 0; }
+              if (m.stage === 'model' && m.total > 0 && !m.fromCache) {
+                const t = m.total + ref.total, n = m.loaded + ref.loaded;
+                this.emit(`جارٍ تحميل «تلاوة»… ${AR(Math.min(99, Math.round((n / t) * 100)))}٪ (${fmtMB(n)} من ${fmtMB(t)} م.ب) · يُستكمل من حيث توقف إن خرجت`);
+              } else if (m.stage === 'reference' && m.total > 0 && !m.fromCache && m.loaded < m.total) this.emit('جارٍ تحميل مرجع المصحف لـ«تلاوة»…');
+              else if (m.stage === 'warmup') this.emit(m.fromCache ? 'جارٍ تشغيل «تلاوة» المحفوظ على جهازك…' : 'جارٍ تشغيل «تلاوة»…');
+            } else if (m.type === 'ready') res(m);
+            else if (m.type === 'fail') rej(err('tilawa-load', m.message));
+            else if (m.type === 'kept') { const f = this._kept; this._kept = null; if (f) f(m); }
+            else if (m.sid != null) {
+              const wt = this.waits.get(m.sid + ':' + m.type);
+              if (wt) { this.waits.delete(m.sid + ':' + m.type); wt(m); }
+              const h = this.handlers.get(m.sid);
+              if (h) h(m);
+            }
+          };
+          w.onerror = (e) => rej(err('tilawa-load', 'worker: ' + (e.message || 'failed to start')));
+          w.postMessage({ type: 'load', assets: this.assets(), tier: this.tier() });
+        }).then((info) => {
+          this.ready = true; this.info = info;
+          this.emit('');
+          return info;
+        }).catch((e) => {
+          this.loading = null;
+          if (this.worker) { this.worker.terminate(); this.worker = null; }
+          throw e && e.code ? e : err('tilawa-load', e && e.message);
+        }).finally(() => { this.listeners.clear(); });
+      }
+      return this.loading;
+    },
+    emit(t) { for (const f of this.listeners) { try { f(t); } catch (e) { /* ignore */ } } },
+    wait(sid, type, ms) {
+      return new Promise((res) => {
+        const t = setTimeout(() => { this.waits.delete(sid + ':' + type); res(null); }, ms);
+        this.waits.set(sid + ':' + type, (m) => { clearTimeout(t); res(m); });
+      });
+    },
+    /** جلسة حفظ لمقطع من سورة؛ تعيد رقمها */
+    async start(passage, onMsg) {
+      if (!this.ready) throw err('tilawa-load');
+      const sid = ++this.seq;
+      this.handlers.set(sid, onMsg);
+      const got = this.wait(sid, 'started', 15000);
+      const bad = this.wait(sid, 'error', 15000);
+      this.worker.postMessage(Object.assign({ type: 'start', sid }, passage));
+      const m = await Promise.race([got, bad]);
+      if (!m || m.type !== 'started') { this.handlers.delete(sid); throw err('engine-run', (m && m.message) || 'start'); }
+      return sid;
+    },
+    audio(sid, pcm) { if (this.worker) this.worker.postMessage({ type: 'audio', sid, pcm }, [pcm.buffer]); },
+    async end(sid) {
+      if (!this.worker) return [];
+      const p = this.wait(sid, 'ended', 15000);
+      this.worker.postMessage({ type: 'end', sid });
+      const m = await p;
+      return (m && m.events) || [];
+    },
+    drop(sid) { this.handlers.delete(sid); if (this.worker) this.worker.postMessage({ type: 'drop', sid }); },
+    keep() {
+      if (!this.ready || !this.worker) return Promise.resolve({ kept: 0, missing: 1 });
+      return new Promise((res) => {
+        const t = setTimeout(() => { this._kept = null; res({ kept: 0, missing: 1 }); }, 120000);
+        this._kept = (m) => { clearTimeout(t); res(m); };
+        this.worker.postMessage({ type: 'keep' });
+      });
+    },
+    /** 'saved' | 'partial' | null */
+    async stored() {
+      try {
+        if (!root.caches) return null;
+        if (await caches.has(CACHE)) {
+          const ks = (await (await caches.open(CACHE)).keys()).map((q) => q.url);
+          if (ks.some((u) => u.endsWith('/' + TIERS[this.tier()].key))) return 'saved';
+        }
+        if ((await caches.has('tasmee-partial')) && (await (await caches.open('tasmee-partial')).keys()).some((q) => q.url.includes('tilawa-v2'))) return 'partial';
+      } catch (e) { /* ignore */ }
+      return null;
+    },
+    /** ما المحفوظ على الجهاز مما يلزم «تلاوة» ليعمل دون إنترنت */
+    async offline() {
+      const r = { model: false, ref: false, runtime: false };
+      try {
+        if (!root.caches) return r;
+        if (await caches.has(CACHE)) {
+          const ks = (await (await caches.open(CACHE)).keys()).map((q) => q.url);
+          r.model = ks.some((u) => u.endsWith('/' + TIERS[this.tier()].key));
+          r.ref = ks.some((u) => u.endsWith('/' + REF_KEY));
+        }
+        if (await caches.has('tasmee-models')) {
+          const ks = (await (await caches.open('tasmee-models')).keys()).map((q) => q.url);
+          r.runtime = ks.some((u) => u.includes('onnxruntime-web') && /\.m?js$/.test(u)) && ks.some((u) => u.includes('tilawa-core'));
+        }
+      } catch (e) { /* ignore */ }
+      return r;
+    },
+    reset() {
+      if (this.worker) this.worker.terminate();
+      this.worker = null; this.ready = false; this.loading = null; this.info = null;
+      this.handlers.clear();
+      for (const f of this.waits.values()) f(null);
+      this.waits.clear();
+    },
+  };
+
+  /* ---------- التقاط الصوت كما هو (دون معالجة المتصفح)، بدفعات ~١٨٠ م.ث ---------- */
+  const RAW = { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+  function concat(list) {
+    let n = 0;
+    for (const f of list) n += f.length;
+    const out = new Float32Array(n);
+    let o = 0;
+    for (const f of list) { out.set(f, o); o += f.length; }
+    return out;
+  }
+  function makeTap(onAudio) {
+    const S = root.ASR && root.ASR.Segmenter;
+    if (!S) throw err('engine-unsupported');
+    class Tap extends S {
+      constructor() { super({}); this.constraints = RAW; this.buf = []; }
+      frame(f) { this.buf.push(f); if (this.buf.length >= 6) this.flushAudio(); }
+      flushAudio() { if (!this.buf.length) return; const a = concat(this.buf); this.buf = []; onAudio(a); }
+    }
+    return new Tap();
+  }
+
+  /* ---------- مستمع بالواجهة نفسها التي يستعملها التطبيق ---------- */
+  class Listener {
+    constructor(o) {
+      Object.assign(this, { onFinal() {}, onPartial() {}, onState() {}, onError() {}, onStatus() {}, onNote() {} }, o);
+      this.active = false; this.sid = 0; this.tap = null; this.ac = null; this.adapter = null; this.queue = Promise.resolve();
+    }
+    start() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { this.onError('audio-capture'); this.onState('idle'); return false; }
+      this.active = true;
+      const AC = root.AudioContext || root.webkitAudioContext;
+      try { this.ac = new AC({ sampleRate: RATE }); } catch (e) { this.ac = new AC(); }
+      this.onState('loading');
+      (async () => {
+        try {
+          await Engine.ensure((t) => { if (this.active) this.onStatus(t); });
+          if (!this.active) return;
+          const ctx = this.context();
+          const map = makeMap(ctx);
+          if (!ctx.surah || !ctx.ayahs || !ctx.ayahs.length) throw err('engine-run', 'no passage');
+          this.adapter = new Adapter(map);
+          this.sess0 = ctx.sess || null;
+          const from = map.ayahAt(ctx.pos | 0);
+          this.sid = await Engine.start({ surah: +ctx.surah, fromAyah: from, toAyah: Math.max(from, map.lastAyah) }, (m) => this.message(m));
+          if (!this.active) { Engine.drop(this.sid); return; }
+          this.tap = makeTap((pcm) => { if (this.active && this.sid) Engine.audio(this.sid, pcm); });
+          try { await this.tap.start(this.ac); } catch (e) {
+            // بعض المتصفحات ترفض ربط الميكروفون بسياق 16 ك.هرتز؛ نعيد بالمعدّل الافتراضي
+            if (e && (e.name === 'NotAllowedError' || e.name === 'NotFoundError')) throw e;
+            try { this.ac.close(); } catch (x) { /* ignore */ }
+            this.ac = new AC();
+            this.tap.stop();
+            await this.tap.start(this.ac);
+          }
+          if (!this.active) { this.close(); return; }
+          this.onStatus('');
+          this.onState('listening');
+        } catch (e) {
+          const code = (e && e.code) || (e && e.name === 'NotAllowedError' ? 'not-allowed' : e && e.name === 'NotFoundError' ? 'audio-capture' : 'tilawa-load');
+          const was = this.active;
+          this.active = false;
+          this.close();
+          if (this.sid) { Engine.drop(this.sid); this.sid = 0; }
+          if (was) this.onError(code, e && e.code ? e.message : e && e.name);
+          this.onState('idle');
+        }
+      })();
+      return true;
+    }
+    message(m) {
+      if (m.type === 'events') {
+        this.handle(m.events, false);
+        // وقفة القارئ: لا أحداث جديدة ~١٫٥ ث، فنعتمد ما قرأه قبل الكلمة التي توقف عندها
+        clearTimeout(this.settleT);
+        this.settleT = setTimeout(() => { if (this.active) this.handle([], false, true); }, 1500);
+      } else if (m.type === 'error' && this.active) this.onError('engine-run', m.message);
+    }
+    handle(events, final, settle) {
+      if (!this.adapter) return;
+      const ctx = this.context() || {};
+      if (this.sess0 && ctx.sess && ctx.sess !== this.sess0) return; // فُتح نص آخر في الأثناء
+      this.adapter.feed(events);
+      const res = this.adapter.batch({ pos: ctx.pos, stop: ctx.stop, final, settle });
+      const W = ctx.words || [];
+      const said = (list) => list.map((i) => (W[i] && (W[i].disp || W[i])) || '').join(' ');
+      if (res.judged.length) this.onFinal({ judged: res.judged, pos: res.pos, text: said(res.judged.filter((j) => j.st === 'ok').map((j) => j.i)), preview: [] });
+      for (const n of res.notes) { try { this.onNote(n); } catch (e) { /* ignore */ } }
+      if (!final && this.active) this.onPartial({ judged: [], preview: res.preview, text: '' });
+    }
+    close() {
+      if (this.tap) { try { this.tap.stop(); } catch (e) { /* ignore */ } }
+      if (this.ac) { try { this.ac.close(); } catch (e) { /* ignore */ } }
+      this.tap = null; this.ac = null;
+    }
+    stop() {
+      const sid = this.sid;
+      if (this.tap && this.active) { try { this.tap.flushAudio(); } catch (e) { /* ignore */ } }
+      this.active = false;
+      clearTimeout(this.settleT);
+      this.close();
+      this.onState('idle');
+      if (!sid) return Promise.resolve();
+      this.sid = 0;
+      // ننهي الجلسة: يُحسم كل خطأ مفتوح وتُعتمد الكلمة الأخيرة
+      return Engine.end(sid).then((events) => { this.handle(events, true); }).catch(() => {}).finally(() => Engine.drop(sid));
+    }
+  }
+
+  const API = { Engine, Adapter, Listener, makeMap, heardText, TIERS, MERGED };
+  if (typeof module === 'object' && module.exports) module.exports = API;
+  else root.Tilawa = API;
+})(typeof window !== 'undefined' ? window : globalThis);

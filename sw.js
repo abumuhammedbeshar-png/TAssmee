@@ -1,7 +1,7 @@
 /* عامل الخدمة: يجعل التطبيق يعمل دون اتصال بعد أول فتح */
-const VERSION = 'tasmee-v27';
+const VERSION = 'tasmee-v28';
 const SHELL = [
-  './', 'index.html', 'config.js', 'css/style.css', 'js/matcher.js', 'js/pdftext.js', 'js/phonetic.js', 'js/asr.js', 'js/ctc-worker.js', 'js/onnx-patch.js', 'js/resumable.js', 'js/cloud.js', 'js/quiz.js', 'js/guide.js', 'js/app.js', 'fonts/UthmanicHafs1Ver18.ttf', 'manifest.webmanifest',
+  './', 'index.html', 'config.js', 'css/style.css', 'js/matcher.js', 'js/pdftext.js', 'js/phonetic.js', 'js/asr.js', 'js/tilawa.js', 'js/tilawa-worker.js', 'js/ctc-worker.js', 'js/onnx-patch.js', 'js/resumable.js', 'js/cloud.js', 'js/quiz.js', 'js/guide.js', 'js/app.js', 'fonts/UthmanicHafs1Ver18.ttf', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 const RUNTIME = 'tasmee-runtime';
@@ -61,8 +61,8 @@ self.addEventListener('fetch', (e) => {
   e.respondWith((async () => {
     const cache = await caches.open(sameOrigin && !url.pathname.includes('/lib/') ? VERSION : RUNTIME);
     let hit = await cache.match(req, { ignoreSearch: sameOrigin });
-    // ملفات محرّك «المعلّم» محفوظة مع النموذج (لا تُمسح عند التحديث): تُقدَّم منها حين ينقطع الاتصال
-    if (!hit && !sameOrigin) hit = await caches.match(req, { cacheName: 'tasmee-models' });
+    // ملفات محرّكَي «المعلّم» و«تلاوة» محفوظة مع النموذج (لا تُمسح عند التحديث): تُقدَّم منها حين ينقطع الاتصال
+    if (!hit && (!sameOrigin || url.pathname.includes('/lib/'))) hit = await caches.match(req, { cacheName: 'tasmee-models', ignoreSearch: sameOrigin });
     const net = fetch(req).then((res) => {
       if (res && (res.ok || res.type === 'opaque')) cache.put(req, res.clone());
       return res;

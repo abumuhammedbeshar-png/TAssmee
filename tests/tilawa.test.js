@@ -1,0 +1,234 @@
+// اختبارات ربط محرّك «تلاوة» بالقارئ: node tests/tilawa.test.js
+// أحداث «تلاوة» هنا مكتوبة يدوياً بصيغة @tilawa/core 2.1.0 (docs/api.md: position / checker)،
+// وتمرّ بالمحوّل (js/tilawa.js) ثم بجلسة التسميع نفسها (js/matcher.js) كما في التطبيق.
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const M = require('../js/matcher.js');
+const TL = require('../js/tilawa.js');
+let pass = 0;
+const t = (name, fn) => { try { fn(); pass++; console.log('✓', name); } catch (e) { console.log('✗', name, '\n   ', e.stack.split('\n').slice(0, 3).join('\n    ')); process.exitCode = 1; } };
+
+// نص مصحف المدينة كما يبنيه التطبيق (data/quran-hafs.txt + tokenizePair)
+const TXT = fs.readFileSync(path.join(__dirname, '../data/quran-hafs.txt'), 'utf8').split('\n');
+const COUNT = [], AY = [];
+for (const l of TXT) {
+  if (!l) continue;
+  if (l.startsWith('#S|')) { const p = l.split('|'); COUNT[+p[1]] = +p[4]; continue; }
+  if (l[0] !== '#') AY.push(l.split('|'));
+}
+function surah(n) {
+  let s0 = 0;
+  for (let i = 1; i < n; i++) s0 += COUNT[i];
+  const words = [], ayahs = [];
+  for (let k = 1; k <= COUNT[n]; k++) {
+    const p = AY[s0 + k - 1];
+    ayahs.push({ start: words.length, k, g: s0 + k });
+    words.push(...M.tokenizePair(p[2], p[3]));
+  }
+  return { surah: n, words, ayahs };
+}
+
+// أحداث بصيغة «تلاوة»
+const W = (s, a, w) => ({ surah: s, ayah: a, word: w });
+const pos = (s, a, w, from) => ({ type: 'position', v: 1, timeMs: 0, referenceVersion: 'ref-v3', state: 'locked', expected: W(s, a, w), observed: [{ word: W(s, a, w), span: { start: from || W(s, a, 1), end: W(s, a, w) }, confidence: 0.9, cost: 0, per: 0 }] });
+const chk = (id, state, cls, s, a, w, observed, due) => Object.assign({ type: 'checker', v: 1, id, timeMs: 0, state, errorClass: cls, location: W(s, a, w), observed: observed || '', confidence: 0.9 }, due ? { due: true } : {});
+
+// خط التسميع: أحداث ← محوّل ← جلسة (كما يفعل Listener.handle مع onFinal في app.js)
+function rig(n, stop) {
+  const ctx = surah(n);
+  const map = TL.makeMap(ctx);
+  const A = new TL.Adapter(map);
+  const S = new M.Session(ctx.words, { strictness: 'mid', uthmani: true, stop });
+  const log = [];
+  const run = (events, o) => {
+    A.feed(events);
+    const r = A.batch({ pos: S.pos, stop: S.stop, final: o === 'final', settle: o === 'settle' });
+    if (!r.judged.length) return null;
+    const res = S.apply({ judged: r.judged, pos: r.pos, text: '' });
+    log.push(res);
+    return res;
+  };
+  const g = (a, w) => map(W(n, a, w));
+  return { ctx, map, A, S, run, g, log };
+}
+const states = (S, from, to) => S.state.slice(from, to).join(',');
+
+t('الربط بين كلمات «تلاوة» وكلمات مصحف المدينة، ومنها الآيات الثلاث المدموجة', () => {
+  const s = surah(36);
+  const map = TL.makeMap(s);
+  const a22 = s.ayahs.find((a) => a.k === 22).start;
+  assert.strictEqual(map(W(36, 22, 1)), a22);      // وَمَا
+  assert.strictEqual(map(W(36, 22, 2)), a22);      // لِىَ ← «وَمَالِيَ»
+  assert.strictEqual(map(W(36, 22, 3)), a22 + 1);  // لَآ
+  assert.strictEqual(s.words[a22 + 1].disp, 'لَآ');
+  assert.strictEqual(map(W(36, 22, 8)), a22 + 6);  // تُرْجَعُونَ آخر الآية
+  assert.strictEqual(map(W(36, 22, 9)), a22 + 6);  // لا نتجاوز حدود الآية
+  assert.strictEqual(map(W(2, 1, 1)), -1);         // سورة أخرى
+  const f = surah(1), mf = TL.makeMap(f);
+  assert.strictEqual(mf(W(1, 2, 1)), 4);
+  assert.strictEqual(mf.ayahAt(5), 2);
+  assert.strictEqual(mf.lastAyah, 7);
+  const h = surah(15), mh = TL.makeMap(h), a7 = h.ayahs.find((a) => a.k === 7).start;
+  assert.strictEqual(mh(W(15, 7, 3)), a7 + 1);
+  assert.strictEqual(h.words[a7 + 1].disp, 'تَأۡتِينَا');
+});
+
+t('ما سُمع: رموز «تلاوة» الصوتية إلى كتابة عربية', () => {
+  assert.strictEqual(TL.heardText('قuل|هuوa'), 'قُل هُوَ');
+  assert.strictEqual(TL.heardText('لAهu'), 'لَاهُ');
+  assert.strictEqual(TL.heardText(''), '');
+});
+
+t('قراءة صحيحة: تُعتمد كل كلمة حين يتجاوزها القارئ، والكلمة الأخيرة عند الإيقاف', () => {
+  for (const stop of [false, true]) {
+    const r = rig(112, stop);
+    const N = r.ctx.words.length;
+    r.ctx.ayahs.forEach((a, i) => {
+      const n = (i + 1 < r.ctx.ayahs.length ? r.ctx.ayahs[i + 1].start : N) - a.start;
+      for (let w = 1; w <= n; w++) r.run([pos(112, a.k, w)]);
+    });
+    assert.ok(r.S.pos >= N - 2, 'تتأخر كلمة واحدة فقط أثناء القراءة: ' + r.S.pos);
+    assert.ok(!r.S.state.includes('err'));
+    r.run([], 'final');
+    assert.strictEqual(r.S.pos, N);
+    assert.ok(r.S.state.every((x) => x === 'ok'), r.S.state.join(','));
+  }
+});
+
+t('وقفة القارئ: يُعتمد كل ما قبل الكلمة التي توقف عندها', () => {
+  const r = rig(112, true);
+  r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 3)]);
+  assert.strictEqual(r.S.pos, 1);
+  r.run([], 'settle');
+  assert.strictEqual(r.S.pos, 2);
+  assert.strictEqual(states(r.S, 0, 3), 'ok,ok,p');
+});
+
+t('وضع التوقف: خطأ في كلمة ← تنبيه فوري عند بدء التالية، ولا تقدّم حتى يعيدها صحيحة', () => {
+  const r = rig(112, true);
+  const x = r.g(2, 1); // «ٱللَّهُ» في الآية الثانية
+  r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 3), pos(112, 1, 4)]);
+  r.run([pos(112, 2, 1, W(112, 1, 1)), chk('e1', 'suspected', 'wrong_word', 112, 2, 1, 'رaحمAن')]);
+  assert.strictEqual(r.S.waiting, false);
+  const res = r.run([pos(112, 2, 2, W(112, 1, 1)), chk('e1', 'confirmed', 'wrong_word', 112, 2, 1, 'رaحمAن')]);
+  assert.ok(res && res.error === x, JSON.stringify(res));
+  assert.strictEqual(res.heard, 'رَحمَان');
+  assert.strictEqual(r.S.waiting, true);
+  assert.strictEqual(states(r.S, 0, x + 2), 'ok,ok,ok,ok,err,p');
+  // يتابع دون أن يصحّح: لا جديد، ويبقى عند الخطأ
+  assert.strictEqual(r.run([pos(112, 3, 1, W(112, 1, 1)), pos(112, 3, 2, W(112, 1, 1))]), null);
+  assert.strictEqual(r.S.pos, x);
+  // يعود إلى الكلمة ويقرؤها صحيحة ويتجاوزها
+  assert.strictEqual(r.run([pos(112, 2, 1, W(112, 2, 1))]), null);
+  assert.strictEqual(r.run([pos(112, 2, 2, W(112, 2, 1))]), null);
+  const ok = r.run([pos(112, 3, 1, W(112, 2, 1))]);
+  assert.deepStrictEqual(ok.corrected, [x]);
+  assert.strictEqual(r.S.waiting, false);
+  assert.ok(r.S.fixed.has(x));
+  r.run([], 'settle');
+  assert.strictEqual(r.S.pos, x + 2);
+});
+
+t('وضع التوقف: يعيدها خطأً مرة أخرى ← تنبيه «ما زلت عندها»، ثم نتجاوزها بعد محاولتين', () => {
+  const r = rig(112, true);
+  const x = r.g(2, 1);
+  r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 3), pos(112, 1, 4), pos(112, 2, 1), chk('e1', 'suspected', 'wrong_word', 112, 2, 1, 'رaب')]);
+  r.run([pos(112, 2, 2), chk('e1', 'confirmed', 'wrong_word', 112, 2, 1, 'رaب')]);
+  assert.strictEqual(r.S.pos, x);
+  r.run([pos(112, 2, 1, W(112, 2, 1)), chk('e2', 'suspected', 'wrong_word', 112, 2, 1, 'رaب')]);
+  const again = r.run([pos(112, 2, 2, W(112, 2, 1)), chk('e2', 'confirmed', 'wrong_word', 112, 2, 1, 'رaب')]);
+  assert.ok(again && again.error === x && again.again, JSON.stringify(again));
+  r.run([pos(112, 2, 1, W(112, 2, 1)), chk('e3', 'suspected', 'wrong_word', 112, 2, 1, 'رaب')]);
+  const rel = r.run([pos(112, 2, 2, W(112, 2, 1)), chk('e3', 'confirmed', 'wrong_word', 112, 2, 1, 'رaب')]);
+  assert.strictEqual(rel.released, x);
+  assert.strictEqual(r.S.state[x], 'skip');
+  assert.ok(r.S.pos > x);
+});
+
+t('خطأ مشتبه صحّحه القارئ بنفسه (resolved) لا يُحتسب، ولا تُعتمد الكلمة قبل حسمه', () => {
+  const r = rig(112, false);
+  r.run([pos(112, 1, 1), pos(112, 1, 2), chk('s1', 'suspected', 'wrong_word', 112, 1, 2, 'هAء')]);
+  r.run([pos(112, 1, 3), pos(112, 1, 4), pos(112, 2, 1)]);
+  assert.strictEqual(r.S.pos, 1, 'تنتظر حسم الكلمة المشتبهة');
+  r.run([chk('s1', 'resolved', 'wrong_word', 112, 1, 2), pos(112, 2, 2)]);
+  assert.ok(r.S.pos >= 4);
+  assert.ok(!r.S.state.includes('err'));
+});
+
+t('تابع وسجّل: كلمة ناقصة تُسجَّل خطأً حين يتجاوزها القارئ (due)، والبقية صحيحة', () => {
+  const r = rig(112, false);
+  const x = r.g(1, 3);
+  r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 4, W(112, 1, 1)), chk('o1', 'suspected', 'omitted_word', 112, 1, 3)]);
+  r.run([pos(112, 2, 1, W(112, 1, 1)), pos(112, 2, 2, W(112, 1, 1))]);
+  assert.strictEqual(r.S.pos, x, 'لا نتجاوز كلمة ناقصة مشتبهة');
+  r.run([chk('o1', 'suspected', 'omitted_word', 112, 1, 3, '', true), pos(112, 3, 1, W(112, 1, 1))]);
+  assert.strictEqual(r.S.state[x], 'err');
+  r.run([chk('o1', 'confirmed', 'omitted_word', 112, 1, 3)], 'final');
+  assert.strictEqual(r.S.stats().err, 1);
+  assert.strictEqual(r.S.state.filter((s) => s === 'ok').length, r.S.pos - 1);
+});
+
+t('وضع التوقف: كلمة ناقصة «مستحقة» ← تنبيه، ثم يعود فيقولها ← صحّحها', () => {
+  const r = rig(112, true);
+  const x = r.g(1, 3);
+  r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 4, W(112, 1, 1)), chk('o1', 'suspected', 'omitted_word', 112, 1, 3)]);
+  const res = r.run([pos(112, 2, 1, W(112, 1, 1)), pos(112, 2, 2, W(112, 1, 1)), chk('o1', 'suspected', 'omitted_word', 112, 1, 3, '', true)]);
+  assert.strictEqual(res.error, x);
+  assert.strictEqual(res.heard, '');
+  // يعود فيقولها: «تلاوة» يحسمها resolved
+  assert.strictEqual(r.run([pos(112, 1, 3, W(112, 1, 3)), chk('o1', 'resolved', 'omitted_word', 112, 1, 3), pos(112, 1, 4, W(112, 1, 3))]), null);
+  const fix = r.run([pos(112, 2, 1, W(112, 1, 3))]);
+  assert.deepStrictEqual(fix.corrected, [x]);
+  assert.strictEqual(r.S.waiting, false);
+});
+
+t('مقطع متجاوَز: خطأ عند أول كلمة متجاوزة، وما بعدها «لم تُتحقَّق» حتى موضع العودة', () => {
+  const r = rig(112, false);
+  r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 3), pos(112, 1, 4)]);
+  r.run([pos(112, 3, 1, W(112, 3, 1)), chk('j1', 'suspected', 'skipped_passage', 112, 2, 1)]);
+  r.run([pos(112, 3, 2, W(112, 3, 1)), pos(112, 3, 3, W(112, 3, 1)), chk('j1', 'confirmed', 'skipped_passage', 112, 2, 1)]);
+  const a2 = r.g(2, 1), a3 = r.g(3, 1);
+  assert.strictEqual(r.S.state[a2], 'err');
+  for (let k = a2 + 1; k < a3; k++) assert.strictEqual(r.S.state[k], 'skip');
+  assert.strictEqual(r.S.state[a3], 'ok');
+});
+
+t('كلمة زائدة: ملاحظة لا تمنع التقدّم ولا تُخطّئ كلمة صحيحة', () => {
+  const r = rig(112, true);
+  r.A.feed([pos(112, 1, 1), pos(112, 1, 2), chk('a1', 'suspected', 'added_word', 112, 1, 2, 'يAرab')]);
+  let b = r.A.batch({ pos: r.S.pos, stop: true });
+  r.A.feed([pos(112, 1, 3), chk('a1', 'confirmed', 'added_word', 112, 1, 2, 'يAرab'), pos(112, 1, 4)]);
+  b = r.A.batch({ pos: r.S.pos, stop: true });
+  assert.deepStrictEqual(b.notes.map((n) => n.type), ['added']);
+  assert.ok(b.judged.every((j) => j.st === 'ok'));
+  assert.ok(b.judged.length >= 2);
+});
+
+t('خطأ مشتبه لم يُحسم وتجاوزه القارئ كثيراً لا يحبس ما بعده', () => {
+  const r = rig(1, false);
+  r.run([pos(1, 1, 1), chk('z', 'suspected', 'wrong_word', 1, 1, 2, 'x')]);
+  for (let a = 1; a <= 4; a++) for (let w = 1; w <= 4; w++) r.run([pos(1, a, w)]);
+  assert.ok(r.S.pos > 8, String(r.S.pos));
+});
+
+t('خطأ «مستحق» ثم «غير واضح» (uncertain) يُرفع: لا يُرسل ولا يحبس ما بعده', () => {
+  const r = rig(112, false);
+  const x = r.g(1, 3);
+  r.A.feed([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 4, W(112, 1, 1)), chk('o1', 'suspected', 'omitted_word', 112, 1, 3), pos(112, 2, 1, W(112, 1, 1))]);
+  r.A.feed([chk('o1', 'uncertain', 'omitted_word', 112, 1, 3), pos(112, 2, 2, W(112, 1, 1))]);
+  const b = r.A.batch({ pos: 0, stop: false });
+  assert.ok(!b.judged.some((j) => j.st === 'err'));
+  assert.strictEqual(b.judged.find((j) => j.i === x).st, 'skip'); // لم يُسمع فلا يُحسب صحيحاً
+  assert.ok(b.pos > x + 1);
+});
+
+t('معاينة الكلمات الجارية (ما لم يُعتمد بعد) تتبع القارئ', () => {
+  const r = rig(112, false);
+  r.A.feed([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 3)]);
+  const b = r.A.batch({ pos: 0, stop: false });
+  assert.deepStrictEqual(b.judged.map((j) => j.i), [0]);
+  assert.deepStrictEqual(b.preview, [1, 2]);
+});
+
+console.log(`\n${pass} passed`);

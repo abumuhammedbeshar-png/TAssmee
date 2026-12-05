@@ -3,6 +3,7 @@
  *  - التقاط الصوت من الميكروفون وتحويله إلى 16 كيلوهرتز
  *  - تقطيعه عند وقفات القارئ (كشف الصوت من الصمت)
  *  - محرّكان: «المعلّم» داخل الجهاز (js/ctc-worker.js)، أو نموذج ترتيل على خادم خارجي
+ *    (ومحرّك «تلاوة» في js/tilawa.js يستعمل التقاط الصوت من هنا)
  * الواجهة نفسها التي يستعملها التطبيق مع تعرّف المتصفح: start() / stop() / onFinal / onPartial / onState / onError
  */
 (function (root) {
@@ -52,7 +53,8 @@
     async start(ctx) {
       this.ctx = ctx;
       if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) { /* ignore */ } }
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      // «تلاوة» يريد الصوت كما هو (this.constraints)، والبقية تستفيد من معالجة المتصفح
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: this.constraints || { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       this.ratio = ctx.sampleRate / RATE;
       this.rpos = 0; this.rtail = null;
       this.pend = new Float32Array(0);

@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 19; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 20; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -368,10 +368,17 @@
     'engine-run': 'تعذّر التعرّف على هذا المقطع. تابع القراءة.',
     'engine-unsupported': 'متصفحك لا يدعم تشغيل النموذج على الجهاز. اختر «خادم» أو «المتصفح» من الإعدادات.',
     'no-server': 'أدخل رابط خادم التعرّف من الإعدادات أولاً.',
+    'tilawa-load': 'تعذّر تحميل «تلاوة». تحقّق من اتصالك بالإنترنت، أو بدّل إلى «المعلّم» من زر المحرّك في شاشة التسميع.',
     'ctc-load': 'تعذّر تحميل «المعلّم». تحقّق من اتصالك بالإنترنت، أو اختر محرّكاً آخر من الإعدادات.',
     server: 'تعذّر الوصول إلى خادم التعرّف. تأكد أن الخادم يعمل.',
   };
-  const ENGINE_NAME = { browser: 'تعرّف المتصفح', server: 'نموذج التلاوة على خادمك', ctc: '«المعلّم» على جهازك (تجريبي)' };
+  const ENGINE_NAME = { browser: 'تعرّف المتصفح', server: 'نموذج التلاوة على خادمك', ctc: '«المعلّم» على جهازك (تجريبي)', tilawa: '«تلاوة» على جهازك (تجريبي)' };
+  const ENGINE_SHORT = { browser: 'المتصفح', server: 'خادمك', ctc: '«المعلّم»', tilawa: '«تلاوة»' };
+  // «تلاوة» (Tilawa v2): محرّك ثانٍ على الجهاز إلى جانب «المعلّم»، يتابع القارئ كلمةً كلمة أثناء القراءة
+  const TLE = () => window.Tilawa && window.Tilawa.Engine;
+  const tlSupported = () => !!(TLE() && window.Worker && window.WebAssembly && window.caches);
+  const TLOFF = { model: false, ref: false, runtime: false };
+  const tlOffline = () => TLOFF.model && TLOFF.ref && TLOFF.runtime;
   // النماذج مدرَّبة على القرآن فقط، فالكتب تبقى على تعرّف المتصفح
   // «تلقائي»: «المعلّم» إن أمكن تشغيله في المتصفح، وإلا تعرّف المتصفح
   const ctcSupported = () => !!(window.Worker && window.WebAssembly && window.caches);
@@ -384,16 +391,21 @@
   const engineFor = (kind) => {
     if (kind !== 'quran' && kind !== 'search') return 'browser';
     let e = S.engine === 'auto' ? autoEngine() : S.engine;
-    // دون إنترنت: تعرّف المتصفح والخادم لا يعملان، و«المعلّم» يعمل إن كان محفوظاً على الجهاز
-    if (kind === 'quran' && e !== 'ctc' && !navigator.onLine && OFF.model && OFF.runtime && ctcSupported()) e = 'ctc';
-    // «المعلّم» يقارن بما يجب أن يُقرأ، فلا يصلح للبحث عن آية مجهولة
-    if (e === 'ctc' && kind === 'search') e = SR || !S.server ? 'browser' : 'server';
+    if (e === 'tilawa' && !tlSupported()) e = autoEngine();
+    // دون إنترنت: تعرّف المتصفح والخادم لا يعملان، و«المعلّم» أو «تلاوة» يعمل إن كان محفوظاً على الجهاز
+    if (kind === 'quran' && !navigator.onLine && ctcSupported()) {
+      const ctcOff = OFF.model && OFF.runtime, tlOff = tlSupported() && tlOffline();
+      if (e === 'tilawa' ? !tlOff : e === 'ctc' ? !ctcOff : true) { if (ctcOff) e = 'ctc'; else if (tlOff) e = 'tilawa'; }
+    }
+    // «المعلّم» و«تلاوة» يقارنان بما يجب أن يُقرأ، فلا يصلحان للبحث عن آية مجهولة
+    if ((e === 'ctc' || e === 'tilawa') && kind === 'search') e = SR || !S.server ? 'browser' : 'server';
     return ENGINE_NAME[e] ? e : 'browser';
   };
   const canListen = (kind) => (engineFor(kind) === 'browser' ? !!SR : !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia));
   function makeListener(kind, h) {
     const e = engineFor(kind);
     if (e === 'browser') return SR ? new Listener(h) : null;
+    if (e === 'tilawa') return new window.Tilawa.Listener(h);
     const A = window.ASR;
     return new A.ModelListener(Object.assign({ engine: e === 'ctc' ? A.CtcEngine : A.ServerEngine }, h));
   }
@@ -405,9 +417,21 @@
   };
   const needsConsent = (kind) => {
     const e = engineFor(kind);
+    if (e === 'tilawa') return !TLE().ready && !S.tlOk;
     return e === 'ctc' && !window.ASR.CtcEngine.ready && !S.ctcOk;
   };
   function askModelDownload(go, kind) {
+    if (engineFor(kind || 'quran') === 'tilawa' && !S.tlOk) {
+      const T = TLE();
+      openSheet(`<h3>تحميل «تلاوة» (تجريبي)</h3>
+        <p>«تلاوة» محرّك ثانٍ يعمل على جهازك إلى جانب «المعلّم»: يتابعك <b>كلمةً كلمة أثناء القراءة</b> دون أن ينتظر وقفتك، وينبّهك إلى الكلمة الخاطئة أو الناقصة أو المقطع المتجاوَز. سيُحمَّل مرة واحدة: نحو ${AR(Math.round(T.bytes() / 1048576))} م.ب للنموذج و٨ م.ب لمرجع المصحف${window.ASR.CtcEngine.ready || OFF.runtime ? '' : ' و١٠ م.ب لمحرّك التشغيل'}. يُستحسن الاتصال بشبكة Wi-Fi.</p>
+        <p class="note"><b>تستطيع التبديل بينه وبين «المعلّم» متى شئت</b> من زر المحرّك أسفل شاشة التسميع أو من الإعدادات، فجرّب الاثنين واختر الأدق مع صوتك. وبعد التحميل يعمل دون إنترنت، ولا يغادر صوتك جهازك.</p>
+        <div class="row"><button class="btn primary" id="md-ok">حمّل وابدأ</button><button class="btn ghost" id="md-no">استخدم «المعلّم»</button></div>
+        <p class="note tl-credit">محرّك Tilawa مفتوح المصدر (tilawa.dev)، ونموذجه برخصة CC BY 4.0.</p>`);
+      $('#md-ok').onclick = () => { S.tlOk = true; store.set('settings', S); closeSheet(); go(); };
+      $('#md-no').onclick = () => { S.engine = 'ctc'; S.engineChosen = true; saveSettings(); closeSheet(); renderEngPill(); askModelDownload(go, kind); };
+      return;
+    }
     if (engineFor(kind || 'quran') === 'ctc' && !S.ctcOk) {
       openSheet(`<h3>تحميل «المعلّم» (تجريبي)</h3>
         <p>«المعلّم» نموذج يسمع تلاوتك ويقارنها بالآيات حرفاً حرفاً، فيصحّح بسرعة كبيرة حتى على الجوالات التي لا تدعم تسريع الرسوميات. سيُحمَّل إلى جهازك مرة واحدة: نحو ٢٣ م.ب للنموذج و١٠ م.ب لمحرّك التشغيل. يُستحسن الاتصال بشبكة Wi-Fi، وإن انقطع التحميل يُستكمل من حيث توقف.</p>
@@ -425,6 +449,86 @@
     toast(msg, 7000);
     const h = $('#r-heard');
     if (h && !$('#reader').hidden) { h.textContent = msg; h.classList.remove('on'); }
+  }
+
+  /* ---------- التبديل بين المحرّكات: «المعلّم» و«تلاوة» (وتعرّف المتصفح) ---------- */
+  const ENG_INFO = {
+    ctc: { t: '«المعلّم»', d: 'يسمع الأصوات ويقارنها بالآية حرفاً حرفاً، ويصحّح بعد كل وقفة قصيرة. نحو ٣٣ م.ب.' },
+    tilawa: { t: '«تلاوة»', d: 'جديد: يتابعك كلمةً كلمة أثناء القراءة دون أن ينتظر وقفتك، وينبّهك إلى الكلمة الخاطئة أو الناقصة أو المقطع المتجاوَز. نحو ٣٤ م.ب.' },
+    browser: { t: 'تعرّف المتصفح', d: 'فوري ولا يحتاج تحميلاً، لكنه يحتاج الإنترنت وغير مدرَّب على التلاوة.' },
+  };
+  /** حالة المحرّك على الجهاز: جاهز / محفوظ / يحتاج تحميلاً */
+  async function engTag(e) {
+    if (e === 'browser') return SR ? '' : 'غير متاح في متصفحك';
+    if (e === 'ctc') {
+      const C = window.ASR.CtcEngine;
+      if (!ctcSupported()) return 'غير متاح في متصفحك';
+      if (C.ready) return '✓ جاهز';
+      const k = await C.stored();
+      return k === 'saved' ? '✓ محفوظ على جهازك' : k === 'partial' ? 'تحميل لم يكتمل' : 'يُحمَّل عند أول استعمال';
+    }
+    if (e === 'tilawa') {
+      if (!tlSupported()) return 'غير متاح في متصفحك';
+      if (TLE().ready) return '✓ جاهز';
+      const k = await TLE().stored();
+      return k === 'saved' ? '✓ محفوظ على جهازك' : k === 'partial' ? 'تحميل لم يكتمل' : 'يُحمَّل عند أول استعمال';
+    }
+    return '';
+  }
+  function renderEngPill() {
+    const row = $('#r-engrow');
+    if (!row) return;
+    const show = R.kind === 'quran' && (ctcSupported() || tlSupported());
+    row.hidden = !show;
+    if (show) $('#r-eng-n').textContent = ENGINE_SHORT[engineFor('quran')] || '';
+  }
+  /** لا نُبقي نموذجين في ذاكرة الجوال معاً: نغلق المحرّك الآخر إن كان جاهزاً (يُعاد فتحه من الجهاز عند الحاجة) */
+  function freeOtherEngine() {
+    const e = engineFor('quran'), C = window.ASR.CtcEngine, T = TLE();
+    if (e !== 'ctc' && C.ready) C.reset();
+    if (e !== 'tilawa' && T && T.ready) T.reset();
+  }
+  function setEngine(e) {
+    if (S.engine === e) return;
+    if (R.listener) stopListening();
+    S.engine = e; S.engineChosen = true;
+    freeOtherEngine();
+    if (e === 'tilawa') store.set('tlNoteHide', 1);
+    saveSettings();
+    renderEngPill();
+    if ($('#eng-panel')) renderEngPanel();
+    if (!$('#reader').hidden && R.kind === 'quran') {
+      const h = $('#r-heard');
+      h.classList.remove('on', 'bad', 'good');
+      h.textContent = `المحرّك الآن: ${ENGINE_NAME[engineFor('quran')]} · اضغط الميكروفون وتابع`;
+    }
+    toast(`بدّلتَ إلى ${ENGINE_SHORT[e]}. تستطيع العودة متى شئت`, 3000);
+  }
+  function openEngSwitch() {
+    const cur = engineFor('quran');
+    const list = ['ctc', 'tilawa', 'browser'].filter((e) => (e === 'tilawa' ? tlSupported() : e === 'ctc' ? ctcSupported() : !!SR) || e === cur);
+    openSheet(`<h3>محرّك التسميع</h3>
+      <p class="note">جرّب «المعلّم» و«تلاوة» وبدّل بينهما متى شئت؛ تقدّمك محفوظ ولا يتأثر بالتبديل. اختر الأدق مع صوتك وطريقة قراءتك.</p>
+      <div class="englist">${list.map((e) => `<button type="button" class="engopt" data-eng="${e}" aria-pressed="${e === cur}"><span class="dot"></span><span class="tx"><b>${ENG_INFO[e].t}</b><span>${ENG_INFO[e].d}</span><span class="tag" data-tag="${e}"></span></span></button>`).join('')}</div>
+      <p class="note">الكتب والبحث بالتلاوة يستعملان تعرّف المتصفح دائماً. وتجد هذا الاختيار أيضاً في الإعدادات.</p>
+      <p class="note tl-credit">«تلاوة»: محرّك Tilawa مفتوح المصدر (tilawa.dev)، ونموذجه برخصة CC BY 4.0.</p>`);
+    for (const e of list) engTag(e).then((t) => { const el = $(`#sheet [data-tag="${e}"]`); if (el) { el.textContent = t; el.classList.toggle('need', !/✓/.test(t)); } });
+    $$('#sheet .engopt').forEach((b) => b.addEventListener('click', () => {
+      $$('#sheet .engopt').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      setEngine(b.dataset.eng);
+      setTimeout(closeSheet, 250);
+    }));
+  }
+  /** بطاقة في الصفحة الرئيسية (مرة واحدة): «تلاوة» متاح إلى جانب «المعلّم»، والتبديل بينهما ممكن */
+  function renderTlNote() {
+    const el = $('#tlnote');
+    if (!el) return;
+    if (!tlSupported() || store.get('tlNoteHide') || S.engine === 'tilawa' || !$('#offnote') || $('#offnote').innerHTML.trim()) { el.innerHTML = ''; return; }
+    el.innerHTML = `<div class="offnote"><span class="ic"><svg><use href="#i-swap"/></svg></span>
+      <div class="tx"><b>جديد: محرّك «تلاوة» إلى جانب «المعلّم»</b><span>يتابعك كلمةً كلمة أثناء القراءة. تستطيع التبديل بين المحرّكين متى شئت من زر «المحرّك» في شاشة التسميع أو من الإعدادات.</span>
+      <div class="acts"><button class="btn sm gold" type="button" id="tl-try">جرّب «تلاوة»</button><button class="btn sm ghost light" type="button" id="tl-later">حسناً</button></div></div></div>`;
+    $('#tl-later').onclick = () => { store.set('tlNoteHide', 1); el.innerHTML = ''; };
+    $('#tl-try').onclick = () => { store.set('tlNoteHide', 1); el.innerHTML = ''; openEngSwitch(); };
   }
 
   /* ================= شاشة التسميع ================= */
@@ -482,16 +586,17 @@
     h.classList.remove('on');
     const eng = engineFor(o.kind), off = !navigator.onLine;
     h.textContent = !canListen(o.kind) ? 'متصفحك لا يدعم التعرّف على الصوت؛ استخدم Chrome، أو اكتب من حفظك'
-      : off && eng !== 'ctc' ? 'أنت دون إنترنت: التعرّف على الصوت هنا يحتاج الاتصال، فاكتب من حفظك بزر لوحة المفاتيح'
+      : off && eng !== 'ctc' && eng !== 'tilawa' ? 'أنت دون إنترنت: التعرّف على الصوت هنا يحتاج الاتصال، فاكتب من حفظك بزر لوحة المفاتيح'
       : `اضغط الميكروفون وابدأ القراءة من حفظك · ${ENGINE_NAME[eng]}${off ? ' · دون إنترنت' : ''}`;
     micState('idle');
+    renderEngPill();
     $('#reader').hidden = false;
     document.body.style.overflow = 'hidden';
     pushNav();
     paintAll(); updateStats();
     box.scrollTop = 0;
     requestAnimationFrame(() => scrollToCur(true));
-    if (window.Guide) Guide.tips('reader', { kind: o.kind });
+    if (window.Guide) { Guide.tips('reader', { kind: o.kind }); if (o.kind === 'quran' && !$('#r-engrow').hidden) Guide.tips('engswitch'); }
   }
 
   function closeReader() {
@@ -551,8 +656,8 @@
   }
   function logHeard(text, final) {
     const h = $('#r-heard');
-    if (!final && R.holdBar && Date.now() < R.holdBar) return; // نُبقي «أحسنت» ظاهرة لحظة
     if (final) R.log = (R.log + ' ' + text).trim().slice(-300);
+    if (R.holdBar && Date.now() < R.holdBar) return; // نُبقي «أحسنت» أو التنبيه ظاهراً لحظة
     const show = (R.log + ' ' + (final ? '' : text)).trim();
     if (!show) return;
     h.textContent = show.length > 70 ? '… ' + show.slice(-70) : show;
@@ -573,7 +678,7 @@
     if (jumped) toast('تابعناك من الموضع الذي تقرأ منه');
     if (R.sess.stop) stopFeedback(res, judged ? text.text || '' : text);
     else if (changed.some((i) => R.sess.state[i] === 'err')) buzz(70);
-    if (judged) finishOfflineQuietly();
+    if (judged) { finishOfflineQuietly(); finishTlQuietly(); }
     ensureAhead();
     scrollToCur();
     // لا ننهي تلقائياً إن وصلنا للنهاية بقفزة؛ قد يعود القارئ إلى ما تخطّاه
@@ -663,7 +768,7 @@
     b.classList.toggle('busy', busy);
     b.setAttribute('aria-label', on ? 'أوقف الاستماع' : busy ? 'إلغاء' : 'ابدأ التسميع');
     $('use', b).setAttribute('href', on || busy ? '#i-stop' : '#i-mic');
-    if (on && !R.log && !$('#r-heard').classList.contains('bad')) { const h = $('#r-heard'); h.textContent = engineFor(R.kind) === 'browser' ? 'أستمع إليك…' : 'أستمع إليك… يظهر التصحيح بعد كل وقفة قصيرة'; h.classList.remove('on'); }
+    if (on && !R.log && !$('#r-heard').classList.contains('bad')) { const h = $('#r-heard'), e = engineFor(R.kind); h.textContent = e === 'browser' ? 'أستمع إليك…' : e === 'tilawa' ? 'أستمع إليك… «تلاوة» يتابعك كلمةً كلمة' : 'أستمع إليك… يظهر التصحيح بعد كل وقفة قصيرة'; h.classList.remove('on'); }
     if (!on && R.live.length) setLive([]);
   }
   function startListening() {
@@ -673,7 +778,14 @@
     stopAudio();
     const L = makeListener(R.kind, {
       lang: R.lang, onFinal, onPartial, onError: micError,
-      context: () => ({ words: R.words, ayahs: R.kind === 'quran' ? R.ayahs : [], pos: R.sess.pos, strict: effStrict(R.kind), stop: R.sess.stop }),
+      context: () => ({ words: R.words, ayahs: R.kind === 'quran' ? R.ayahs : [], surah: R.kind === 'quran' ? +R.ref : 0, sess: R.sess, pos: R.sess.pos, strict: effStrict(R.kind), stop: R.sess.stop }),
+      // «تلاوة»: كلمة زائدة ليست في الآية (لا تُخطّئ كلمة من النص، ننبّه إليها فقط)
+      onNote: (n) => {
+        if (R.listener !== L || !R.sess || R.sess.waiting || n.type !== 'added') return;
+        buzz(40);
+        heardBar(`<b>زدتَ كلمة ليست في الآية</b>${n.heard ? ` · سمعتُ: «${esc(n.heard)}»` : ''}`, 'bad');
+        R.log = ''; R.holdBar = Date.now() + 1800;
+      },
       onPhraseEnd: () => { if (R.sess) R.sess.endPhrase(); },
       // تعرّف المتصفح: من بين احتمالاته نختار الأقرب إلى النص، إلا في الدقة الصارمة (نعتمد احتماله الأول كما هو)
       choose: (alts) => (effStrict(R.kind) === 'high' || !R.sess ? alts[0] : R.sess.bestOf(alts)),
@@ -1542,7 +1654,7 @@
       <div class="field"><span>تنبيه الخطأ</span>${seg('errAlert', [['both', 'صوت واهتزاز'], ['vib', 'اهتزاز فقط']])}</div>
       <label class="field"><span>حجم الخط: <b id="st-fv">${AR(S.font)}</b></span><input type="range" id="st-font" min="20" max="44" step="1" value="${S.font}"></label>
       <label class="field"><span>القارئ</span><select id="st-rec">${opt(RECITERS, S.reciter)}</select></label>
-      <div class="field"><span>محرّك التعرّف على التلاوة</span>${seg('engine', [['auto', 'تلقائي'], ['ctc', 'المعلّم · على الجهاز'], ['browser', 'المتصفح · فوري'], ['server', 'خادم خاص']], 'two')}<div id="eng-panel" class="engpanel"></div></div>
+      <div class="field"><span>محرّك التعرّف على التلاوة</span>${seg('engine', [['auto', 'تلقائي'], ['ctc', 'المعلّم · على الجهاز'], ...(tlSupported() || S.engine === 'tilawa' ? [['tilawa', 'تلاوة · على الجهاز (جديد)']] : []), ['browser', 'المتصفح · فوري'], ['server', 'خادم خاص']], 'two')}<div id="eng-panel" class="engpanel"></div></div>
       <div class="field"><span>«المعلّم» بالإنترنت ودونه</span><div id="off-panel" class="engpanel"></div></div>
       <label class="field"><span>لهجة تعرّف المتصفح</span><select id="st-lang">${opt(DIALECTS, S.lang)}</select></label>
       <label class="field"><span>الهدف اليومي (عدد الكلمات)</span><input type="number" id="st-goal" min="10" step="10" inputmode="numeric" value="${S.goal}"></label>
@@ -1554,6 +1666,7 @@
       <button class="btn ghost" type="button" data-act="share"><svg><use href="#i-share"/></svg>شارك التطبيق مع غيرك</button>
       <button class="btn danger" id="st-wipe"><svg><use href="#i-trash"/></svg>مسح كل البيانات المحفوظة</button>
       <p class="note">نص المصحف من مشروع «تنزيل» (tanzil.net) دون تعديل، عبر خدمة AlQuran.cloud، والتلاوات من خدمة Islamic Network. الكتب التي ترفعها تبقى على جهازك ولا تُرسل إلى أي خادم.</p>
+      <p class="note tl-credit">محرّك «تلاوة» من مشروع Tilawa مفتوح المصدر (tilawa.dev، رخصة MIT)، ونموذجه برخصة CC BY 4.0. و«المعلّم» نموذج HisnLabs Tajweed v2 (Apache-2.0).</p>
     </div>`);
     $$('#sheet .seg').forEach((sg) => sg.addEventListener('click', (e) => {
       const b = e.target.closest('[data-v]');
@@ -1561,7 +1674,7 @@
       S[sg.dataset.k] = b.dataset.v;
       $$('[data-v]', sg).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
       saveSettings();
-      if (sg.dataset.k === 'engine') { S.engineChosen = true; store.set('settings', S); renderEngPanel(); }
+      if (sg.dataset.k === 'engine') { S.engineChosen = true; store.set('settings', S); if (R.listener) stopListening(); freeOtherEngine(); renderEngPanel(); renderEngPill(); }
       if (sg.dataset.k === 'strict') { S.strictChosen = true; store.set('settings', S); }
     }));
     renderEngPanel();
@@ -1581,7 +1694,7 @@
         }
         if (window.caches) {
           // نُبقي نموذج «المعلّم» المحمَّل كي لا يُعاد تحميله مع كل تحديث
-          const keep = ['tasmee-partial', 'tasmee-models'];
+          const keep = ['tasmee-partial', 'tasmee-models', 'tilawa-models'];
           const ks = await caches.keys();
           await Promise.all(ks.filter((k) => !keep.includes(k)).map((k) => caches.delete(k)));
         }
@@ -1599,10 +1712,40 @@
     const box = $('#eng-panel');
     if (!box) return;
     const books = '<p class="note">الكتب تستخدم تعرّف المتصفح دائماً، لأن نماذج التلاوة مدرَّبة على القرآن وحده.</p>';
+    const swap = tlSupported() ? '<p class="note"><b>«المعلّم» أم «تلاوة»؟</b> كلاهما يعمل على جهازك ودون إنترنت بعد تحميله. جرّب الاثنين وبدّل بينهما متى شئت من هنا أو من زر «المحرّك» أسفل شاشة التسميع؛ تقدّمك لا يتأثر بالتبديل.</p>' : '';
+    if (S.engine === 'tilawa') {
+      const T = TLE();
+      if (!T) { box.innerHTML = '<p class="note">«تلاوة» غير متاح في هذه النسخة. حدّث التطبيق من زر التحديث أدناه.</p>'; return; }
+      box.innerHTML = `<p class="note">«تلاوة» (Tilawa v2) نموذج مفتوح متدفّق يتابعك <b>كلمةً كلمة أثناء القراءة</b>: لا ينتظر وقفتك، ويحكم بنفسه على الكلمة الخاطئة أو الناقصة أو الزائدة أو المقطع المتجاوَز، فينبّهك حين تبدأ الكلمة التالية. يعمل داخل جهازك دون إنترنت بعد تحميله مرة واحدة (نحو ${AR(Math.round(T.bytes() / 1048576) + 8)} م.ب مع مرجع المصحف).</p>
+        <p class="note">تجريبي: لا يحكم على التجويد والحركات، بل على الكلمات. والكلمة التي لم يتأكد منها تُعلَّم «لم تُتحقَّق» لا «خطأ». البحث بالتلاوة يستخدم محرّكاً آخر.</p>
+        <p class="note" id="eng-st">${esc(T.ready ? `جاهز على جهازك · النموذج ${T.info && T.info.tier === 'full' ? 'الكامل' : 'الخفيف'}` : T.loading ? 'جارٍ التحميل…' : 'لم يُحمَّل بعد.')}</p>
+        ${T.ready ? '' : '<button class="btn ghost sm" id="eng-load" type="button">حمّل «تلاوة» الآن</button>'}
+        ${swap}${books}<p class="note tl-credit">المصدر: Tilawa (tilawa.dev) · الشيفرة MIT · النموذج CC BY 4.0.</p>`;
+      const lb = $('#eng-load');
+      if (lb && !T.loading) {
+        Promise.all([T.stored(), T.offline()]).then(([k, off]) => {
+          const st = $('#eng-st');
+          if (!k || !st || !lb.isConnected || T.ready || T.loading) return;
+          if (k === 'saved') { st.textContent = off.ref && off.runtime ? 'محفوظ على جهازك، ويعمل دون إنترنت. يُشغَّل تلقائياً عند أول تسميع.' : 'محفوظ على جهازك. شغّله مرة وأنت متصل ليكتمل حفظ ما يلزمه للعمل دون إنترنت.'; lb.textContent = 'شغّله الآن'; }
+          else { st.textContent = 'تحميل سابق لم يكتمل، وسيُستكمل من حيث توقف.'; lb.textContent = 'أكمل التحميل'; }
+        });
+      }
+      if (lb) lb.onclick = () => {
+        S.tlOk = true; store.set('settings', S);
+        lb.disabled = true;
+        const st = $('#eng-st');
+        T.ensure((t) => { if (t && st.isConnected) st.textContent = t; })
+          .then(() => T.keep())
+          .then(() => tlOfflineCheck())
+          .then(() => { toast('«تلاوة» جاهز، ويعمل بالإنترنت ودونه'); if ($('#eng-panel')) renderEngPanel(); })
+          .catch((e) => { if (st.isConnected) st.textContent = MIC_ERR['tilawa-load'] + (e && e.message ? ` (${e.message})` : ''); lb.disabled = false; });
+      };
+      return;
+    }
     if (S.engine === 'auto') {
       const e = autoEngine();
       box.innerHTML = `<p class="note">يستخدم «المعلّم» على جهازك إن كان متصفحك يدعمه، وإلا تعرّف المتصفح.</p>
-        <p class="note"><b>على جهازك الآن:</b> ${esc(ENGINE_NAME[e])}</p>${books}`;
+        <p class="note"><b>على جهازك الآن:</b> ${esc(ENGINE_NAME[e])}</p>${swap}${books}`;
     } else if (S.engine === 'ctc') {
       const C = window.ASR.CtcEngine;
       box.innerHTML = `<p class="note">«المعلّم» نموذج مفتوح (HisnLabs Tajweed v2) يسمع الأصوات لا الكلمات، فيقارن تلاوتك بالآيات حرفاً حرفاً ولا «يصحّح» خطأك تلقائياً كما تفعل نماذج الكتابة. يعمل داخل جهازك دون إنترنت بعد تحميله مرة واحدة (نحو ٣٣ م.ب)، ويصحّح فور كل وقفة حتى على الجوالات المتوسطة.</p>
@@ -1612,7 +1755,7 @@
         ${C.log.length ? `<details class="ctc-log"><summary>تشخيص: آخر ما سمعه «المعلّم»</summary>${C.log.map((x) => `<div class="note" dir="rtl" style="border-top:1px solid var(--line,#ddd);padding-top:.4em">
           <div><b>سُمع:</b> ${esc(x.heard)}</div><div><b>المتوقَّع:</b> ${esc(x.expected || '—')}</div>
           <div><b>الحكم:</b> ${x.words.map((w) => `${esc(w.w)} ${w.st === 'ok' ? '✓' : w.st === 'err' ? `✗(${esc(w.heard || '')})` : '؟'}`).join(' · ') || 'لم يُطابق النص'}</div>
-          ${x.ms ? `<div><small>${AR(x.ms)} م.ث</small></div>` : ''}</div>`).join('')}</details>` : ''}${books}`;
+          ${x.ms ? `<div><small>${AR(x.ms)} م.ث</small></div>` : ''}</div>`).join('')}</details>` : ''}${swap}${books}`;
       const lb = $('#eng-load');
       if (lb && !C.loading) {
         C.stored().then((k) => {
@@ -1652,9 +1795,14 @@
 
 
   /* ================= «المعلّم» بالإنترنت ودونه ================= */
+  async function tlOfflineCheck() {
+    if (tlSupported()) Object.assign(TLOFF, await TLE().offline());
+    return TLOFF;
+  }
   async function offlineCheck() {
     const C = window.ASR && window.ASR.CtcEngine;
     if (C && ctcSupported()) Object.assign(OFF, await C.offline());
+    await tlOfflineCheck();
     OFF.quran = await hafsCached();
     OFF.checked = true;
     markOffReady();
@@ -1700,7 +1848,7 @@
   function renderOffNote() {
     const el = $('#offnote');
     if (!el || el.dataset.busy) return;
-    if (!ctcSupported() || !OFF.checked || offlineReady() || store.get('offNoteHide')) { el.innerHTML = ''; return; }
+    if (!ctcSupported() || !OFF.checked || offlineReady() || (S.engine === 'tilawa' && tlOffline()) || store.get('offNoteHide')) { el.innerHTML = ''; return; }
     const part = OFF.model;
     el.innerHTML = `<div class="offnote"><span class="ic"><svg><use href="#i-offline"/></svg></span>
       <div class="tx"><b>سمّع القرآن دون إنترنت</b><span id="off-st">${part ? 'بقيت خطوة: احفظ محرّك التشغيل ونص المصحف على جهازك.' : 'نزّل «المعلّم» مرة واحدة (نحو ٣٥ م.ب)، فيعمل التسميع بالإنترنت ودونه، ويبقى صوتك على جهازك.'}</span>
@@ -1736,8 +1884,16 @@
     store.set('offQuietTried', BUILD);
     prepareOffline(null).then(() => { toast('«المعلّم» جاهز الآن للعمل دون إنترنت', 3500); renderOffNote(); }).catch(() => {});
   }
+  /** من استعمل «تلاوة»: نحفظ بهدوء محرّك التشغيل ومكتبته كي يعمل دون إنترنت */
+  function finishTlQuietly() {
+    const T = TLE();
+    if (!T || !T.ready || tlOffline() || !navigator.onLine || store.get('tlQuietTried') === BUILD) return;
+    store.set('tlQuietTried', BUILD);
+    T.keep().then(tlOfflineCheck).then(() => { if (tlOffline()) toast('«تلاوة» جاهز الآن للعمل دون إنترنت', 3500); }).catch(() => {});
+  }
   function onNetChange() {
     if (navigator.onLine) return;
+    if (!offlineReady() && tlSupported() && tlOffline()) { toast('أنت دون إنترنت · تسميع القرآن يعمل بـ«تلاوة» على جهازك', 5000); return; }
     toast(offlineReady() ? 'أنت دون إنترنت · تسميع القرآن يعمل بـ«المعلّم» على جهازك'
       : ctcSupported() ? 'أنت دون إنترنت · التسميع بالصوت يحتاج الاتصال حتى تجهّز «المعلّم» للعمل دونه (من الإعدادات)'
         : 'أنت دون إنترنت · التسميع بالصوت يحتاج الاتصال', 5000);
@@ -2149,6 +2305,7 @@
     // شاشة التسميع
     $('#r-back').onclick = navBack;
     $('#r-mic').onclick = () => { if (R.listener) stopListening(); else startListening(); };
+    $('#r-eng').onclick = openEngSwitch;
     $('#r-hint').onclick = hint;
     $('#r-finish').onclick = finish;
     $('#r-reset').onclick = () => { if (R.sess && R.sess.touched()) confirmSheet('إعادة التسميع؟', 'ستُمسح نتيجة هذه المحاولة من الشاشة (تبقى محفوظة في سجلّك).', 'أعد', () => { saveSession(); resetReader(); }); else resetReader(); };
@@ -2199,7 +2356,7 @@
       store, DB, M, AR, esc, toast, openSheet, closeSheet, buzz, micError,
       sessions, surahs: () => SURAHS, shortName, getSurah, openSurah: (n) => openSurah(n),
       needAccount, trialGate, pushNav, navBack, goTab: go, settings: () => S,
-      canVoice: () => canListen('quran') && (navigator.onLine || engineFor('quran') === 'ctc'),
+      canVoice: () => canListen('quran') && (navigator.onLine || engineFor('quran') === 'ctc' || engineFor('quran') === 'tilawa'),
       makeListener: (h) => makeListener('quran', Object.assign({ lang: S.lang }, h)),
       needsConsent: () => needsConsent('quran'),
       askModelDownload: (go2) => askModelDownload(go2, 'quran'),
@@ -2207,7 +2364,7 @@
       saveQuiz,
     });
     if (window.Guide) Guide.maybeTour();
-    offlineCheck().then(() => { renderOffNote(); if (!navigator.onLine) onNetChange(); });
+    offlineCheck().then(() => { renderOffNote(); renderTlNote(); if (!navigator.onLine) onNetChange(); });
     addEventListener('offline', onNetChange);
     // زر «جهّزه للعمل دون إنترنت» في الجولة التعريفية
     addEventListener('guide:act', (e) => {
@@ -2226,8 +2383,8 @@
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         // نسخة جديدة من التطبيق نُشرت: نعيد التحميل إن لم يكن المستخدم في منتصف تسميع
         // ولا نعيد التحميل أثناء تنزيل «المعلّم» كي لا ينقطع
-        const C = window.ASR && window.ASR.CtcEngine;
-        if (!hadController || reloading || !$('#reader').hidden || (C && C.loading && !C.ready)) return;
+        const C = window.ASR && window.ASR.CtcEngine, T = TLE();
+        if (!hadController || reloading || !$('#reader').hidden || (C && C.loading && !C.ready) || (T && T.loading && !T.ready)) return;
         reloading = true;
         location.reload();
       });
