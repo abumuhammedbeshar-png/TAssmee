@@ -81,6 +81,7 @@
       this.unsure = new Set(); // حكم عليها «تلاوة» بأنها غير واضحة: «لم تُتحقَّق» لا «صحيحة»
       this.notes = [];
       this.diag = [];
+      this.mine = new Set();  // كلمات حكمنا عليها في هذه الجلسة (لا نُخطّئ متأخراً ما قُرئ قبلها)
       this.lost = false;     // فقد المتتبّع موضع القارئ منذ آخر تتبّع
       this.blind = new Set(); // كلمات لم يُسمع صوتها لأن المتتبّع كان فاقداً للموضع (لا نعدّها متروكة)
     }
@@ -207,12 +208,14 @@
       // أخطاء حسمها «تلاوة» بعد أن اعتُمدت كلماتها: تُرسل متأخرة
       const late = [];
       for (const [k, e] of this.errs) {
-        if (e.sent || k >= P) continue;
+        // ما قبل موضع البدء (قرأه في جلسة سابقة) لا يُخطّأ: «تلاوة» يبدأ من أول الآية وقد يعدّه متروكاً
+        if (e.sent || k >= P || !this.mine.has(k)) continue;
         e.sent = true; e.tSent = this.clock;
         this.diag.unshift(e); this.diag.length = Math.min(this.diag.length, 8);
         late.push({ i: k, heard: e.heard });
       }
       late.sort((a, b) => a.i - b.i);
+      for (const j of judged) this.mine.add(j.i);
       const notes = this.notes; this.notes = [];
       const last = judged.length ? judged[judged.length - 1].i : P - 1;
       const preview = [];
@@ -428,9 +431,10 @@
           if (m.lag > 2500 && !this.slow && this.active) { this.slow = true; try { this.onNote({ type: 'slow', lag: m.lag }); } catch (e) { /* ignore */ } }
         }
         this.handle(m.events, false);
+        this.maybeEnd();
         // وقفة القارئ: لا أحداث جديدة ~١٫٥ ث، فنعتمد ما قرأه قبل الكلمة التي توقف عندها
         clearTimeout(this.settleT);
-        this.settleT = setTimeout(() => { if (this.active) this.handle([], false, true); }, 1500);
+        this.settleT = setTimeout(() => { if (this.active && !this.ending) { this.handle([], false, true); this.maybeEnd(true); } }, 1500);
       } else if (m.type === 'error' && this.active) this.onError('engine-run', m.message);
     }
     handle(events, final, settle) {
@@ -462,6 +466,45 @@
       }
       for (const n of res.notes) { try { this.onNote(n); } catch (e) { /* ignore */ } }
       if (!final && this.active) this.onPartial({ judged: [], preview: res.preview, text: '' });
+    }
+    /**
+     * آخر النص: «تلاوة» لا يحكم على الكلمة الأخيرة حتى تنتهي الجلسة (لا كلمة بعدها)، فإذا وقف القارئ عندها
+     * أنهينا الجلسة بأنفسنا: تُحسم الأخطاء المفتوحة وتُعتمد الكلمة الأخيرة، فيكتمل النص ويتوقف التسميع تلقائياً.
+     * quietWall: وقفة بالساعة (المؤقّت) إن لم يصل وقت صوت جديد.
+     */
+    maybeEnd(quietWall) {
+      const A = this.adapter;
+      if (!A || !this.active || this.ending || !this.sid || A.head < 0) return;
+      const ctx = this.context() || {};
+      const N = (ctx.words || []).length;
+      if (!N || (ctx.pos | 0) >= N) return;
+      const quiet = A.clock - A.headT;
+      if ((A.head >= N - 1 && (quiet >= 1200 || quietWall)) || (A.head >= N - 2 && quiet >= 2500)) this.autoEnd();
+    }
+    async autoEnd() {
+      this.ending = true;
+      clearTimeout(this.settleT);
+      const sid = this.sid;
+      this.sid = 0;
+      let events = [];
+      try { events = await Engine.end(sid); } catch (e) { /* ignore */ }
+      Engine.drop(sid);
+      this.handle(events, true);
+      // اكتمل النص: يوقف التطبيق الاستماع ويعرض النتيجة (stop)
+      if (!this.active) { this.ending = false; return; }
+      // لم يكتمل (خطأ ينتظر التصحيح، أو وقف قبل آخره): جلسة جديدة من موضعه، والميكروفون مفتوح كما هو
+      try {
+        const ctx = this.context() || {};
+        if ((ctx.pos | 0) < (ctx.words || []).length) {
+          const map = makeMap(ctx);
+          this.adapter = new Adapter(map);
+          const from = map.ayahAt(ctx.pos | 0);
+          const id = await Engine.start({ surah: +ctx.surah, fromAyah: from, toAyah: Math.max(from, map.lastAyah) }, (m) => this.message(m));
+          if (this.active) this.sid = id; else Engine.drop(id);
+        }
+      } catch (e) {
+        if (this.active) this.onError('engine-run', e && e.message);
+      } finally { this.ending = false; }
     }
     close() {
       if (this.tap) { try { this.tap.stop(); } catch (e) { /* ignore */ } }

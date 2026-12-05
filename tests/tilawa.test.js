@@ -331,4 +331,72 @@ t('خطأ حسمه «تلاوة» بعد اعتماد الكلمة: يُخطّأ
   }
 });
 
-console.log(`\n${pass} passed`);
+t('الأخطاء المتأخرة لا تشمل ما قُرئ قبل موضع البدء (يبدأ «تلاوة» من أول الآية وقد يعدّه متروكاً)', () => {
+  const r = rig(112, true);
+  r.S.setPos(r.g(1, 3)); // بدأ التسميع من منتصف الآية الأولى
+  r.run([pos(112, 1, 3, W(112, 1, 3)), pos(112, 1, 4, W(112, 1, 3)), chk('s0', 'suspected', 'skipped_passage', 112, 1, 1), chk('s0', 'confirmed', 'skipped_passage', 112, 1, 1)]);
+  r.run([pos(112, 2, 1, W(112, 1, 3)), pos(112, 2, 2, W(112, 1, 3))]);
+  assert.ok(!r.S.state.includes('err'), r.S.state.join(','));
+});
+
+// نهاية السورة: المستمع ينهي جلسة «تلاوة» بنفسه بعد وقفة عند آخر كلمة، فيكتمل النص ويتوقف
+async function endTests() {
+  const E = TL.Engine;
+  const real = { end: E.end, drop: E.drop, start: E.start, audio: E.audio };
+  const calls = [];
+  E.end = async (sid) => { calls.push('end:' + sid); return []; };
+  E.drop = () => {}; E.audio = () => {};
+  E.start = async (p) => { calls.push('start:' + p.fromAyah); return 7; };
+  const atest = async (name, fn) => { try { await fn(); pass++; console.log('✓', name); } catch (e) { console.log('✗', name, '\n   ', e.stack.split('\n').slice(0, 3).join('\n    ')); process.exitCode = 1; } };
+  const mkL = (stop) => {
+    const ctx = surah(112);
+    const S = new M.Session(ctx.words, { strictness: 'mid', uthmani: true, stop });
+    const st = { stopped: false };
+    const L = new TL.Listener({
+      context: () => Object.assign({}, ctx, { pos: S.pos, stop: S.stop, sess: S }),
+      onFinal: (r) => { S.apply(r); if (S.done) { st.stopped = true; L.stop(); } },
+    });
+    L.active = true; L.sid = 1; L.adapter = new TL.Adapter(TL.makeMap(ctx)); L.sess0 = S;
+    return { ctx, S, L, st, g: (a, w) => TL.makeMap(ctx)(W(112, a, w)) };
+  };
+  const readAll = (x, upto) => {
+    let t = 0;
+    for (const a of x.ctx.ayahs) {
+      const n = (a.k < 4 ? x.ctx.ayahs[a.k].start : x.ctx.words.length) - a.start;
+      for (let w = 1; w <= n; w++) { t += 300; x.L.message({ type: 'events', events: [pos(112, a.k, w, null, t)], ms: t }); if (upto && a.k === upto[0] && w === upto[1]) return t; }
+    }
+    return t;
+  };
+  await atest('نهاية السورة: وقفة ثانية بعد آخر كلمة ← تُعتمد ويكتمل النص ويتوقف تلقائياً', async () => {
+    for (const stop of [true, false]) {
+      calls.length = 0;
+      const x = mkL(stop);
+      const t = readAll(x);
+      assert.ok(!x.S.done && !x.st.stopped);
+      x.L.message({ type: 'events', events: [], ms: t + 600 });
+      assert.ok(!x.st.stopped, 'لم يقف بعد ثانية');
+      x.L.message({ type: 'events', events: [], ms: t + 1300 });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(x.S.done, x.S.state.join(','));
+      assert.ok(x.st.stopped);
+      assert.deepStrictEqual(calls, ['end:1']);
+      assert.ok(!x.S.state.includes('err'));
+    }
+  });
+  await atest('نهاية السورة وخطأ ينتظر التصحيح: تُنهى الجلسة وتبدأ أخرى من آية الخطأ، والميكروفون مفتوح', async () => {
+    calls.length = 0;
+    const x = mkL(true);
+    const k = x.g(2, 1);
+    readAll(x, [2, 1]);
+    x.L.message({ type: 'events', events: [pos(112, 2, 2, null, 2000), chk('e', 'confirmed', 'wrong_word', 112, 2, 1, 'رaب', false, 2000)], ms: 2000 });
+    assert.strictEqual(x.S.pos, k); assert.ok(x.S.waiting);
+    let t = 2000;
+    for (const [a, w] of [[3, 1], [3, 2], [3, 3], [3, 4], [4, 1], [4, 2], [4, 3], [4, 4], [4, 5]]) { t += 300; x.L.message({ type: 'events', events: [pos(112, a, w, null, t)], ms: t }); }
+    x.L.message({ type: 'events', events: [], ms: t + 1300 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepStrictEqual(calls, ['end:1', 'start:2']);
+    assert.ok(!x.st.stopped); assert.strictEqual(x.L.sid, 7); assert.ok(x.S.waiting);
+  });
+  Object.assign(E, real);
+}
+endTests().then(() => console.log(`\n${pass} passed`));
