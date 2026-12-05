@@ -54,19 +54,22 @@
    * position: الكلمة التي يقرؤها الآن (observed[0].word) وما غطّاه صوته (span)
    * checker:  خطأ مشتبه (suspected) ثم مؤكد (confirmed) أو صحّحه القارئ (resolved) أو غير واضح (uncertain)
    * الوقت هنا وقت الصوت (م.ث منذ بداية الجلسة) لا وقت الساعة: إن تأخّر الجهاز في المعالجة لا نسبق «تلاوة» بالحكم.
-   * - الكلمة صحيحة حين يتجاوزها القارئ بكلمة، أو يمضي على تجاوزها HOLD م.ث من الصوت دون اشتباه، ولا خطأ مفتوح عندها.
+   * - الكلمة صحيحة حين يتجاوزها القارئ بكلمة كاملة، أو يمضي على تجاوزها HOLD م.ث من الصوت دون اشتباه، ولا خطأ مفتوح عندها.
    * - الخطأ يُرسل فور تأكيده، ومعه كل ما قبله (رصده «تلاوة» بعد أن طابق ما قبله، وإن تأخّر المتتبّع عنه).
-   * - الكلمة الناقصة: نُنبّه حين يتجاوزها القارئ بكلمتين دون أن يعود إليها، ولا ننتظر آيتين حتى تأكيدها.
+   * - الكلمة الناقصة والمقطع المتجاوَز: نُنبّه حين يتجاوزه القارئ بكلمتين، ولا ننتظر آيتين حتى تأكيده،
+   *   ولا نتجاوز اشتباهاً فيهما مهما ابتعد القارئ (كي لا يمرّ سطر متروك دون تنبيه).
+   * - كلمات لم يمرّ بها صوت القارئ أصلاً (قفز عن كلمتين فأكثر) ولم يحكم فيها «تلاوة»: نعدّها مقطعاً متجاوَزاً.
+   * - خطأ حسمه «تلاوة» بعد أن اعتمدنا الكلمة: يُرسل متأخراً (late) فتُخطّأ، وفي وضع التوقف يعود القارئ إليها.
    * في وضع «التوقف»: نرسل الخطأ مرة واحدة، ثم لا جديد حتى يعود القارئ إلى الكلمة ويقرأها صحيحة ويتجاوزها،
    * أو يخطئ فيها من جديد (قراءة جديدة لها حكم جديد في «تلاوة»). */
-  const HOLD = 350;   // م.ث من الصوت بعد تجاوز الكلمة: يكفي «تلاوة» ليشتبه فيها إن كانت خطأ
-  const SETTLE = 700; // وقفة: لم يتغيّر موضع القارئ منذ ٠٫٧ ث من الصوت
+  const HOLD = 1000;   // م.ث من الصوت بعد تجاوز الكلمة: يكفي «تلاوة» ليشتبه فيها إن كانت خطأ
+  const SETTLE = 1000; // وقفة: لم يتغيّر موضع القارئ منذ ثانية من الصوت
   class Adapter {
     constructor(map, o) {
       o = o || {};
       this.map = map;
       this.lag = o.lag == null ? 1 : o.lag;
-      this.stale = o.stale || 8; // خطأ مشتبه لم يُحسم وقد تجاوزه القارئ بثماني كلمات: لا يحبس ما بعده
+      this.stale = o.stale || 12; // كلمة خاطئة مشتبهة لم تُحسم وقد تجاوزها القارئ باثنتي عشرة كلمة: لا تحبس ما بعدها
       this.head = -1;
       this.headT = 0;        // وقت آخر تغيّر في موضع القارئ
       this.clock = 0;        // ما عالجه «تلاوة» من الصوت حتى الآن
@@ -78,6 +81,8 @@
       this.unsure = new Set(); // حكم عليها «تلاوة» بأنها غير واضحة: «لم تُتحقَّق» لا «صحيحة»
       this.notes = [];
       this.diag = [];
+      this.lost = false;     // فقد المتتبّع موضع القارئ منذ آخر تتبّع
+      this.blind = new Set(); // كلمات لم يُسمع صوتها لأن المتتبّع كان فاقداً للموضع (لا نعدّها متروكة)
     }
     tick(ms) { if (ms > this.clock) this.clock = ms; }
     feed(events) {
@@ -89,7 +94,7 @@
       }
     }
     _pos(ev) {
-      if (ev.state !== 'locked') return;
+      if (ev.state !== 'locked') { if (ev.state === 'lost' || ev.state === 'acquiring') this.lost = true; return; }
       const c = ev.observed && ev.observed[0];
       if (!c) return;
       const g = this.map(c.word);
@@ -98,6 +103,8 @@
       let s = c.span ? this.map(c.span.start) : -1;
       if (s < 0 || s > g) s = g;
       s = Math.max(s, g - 400);
+      if (this.lost && this.head >= 0) for (let k = this.head + 1; k < s; k++) this.blind.add(k);
+      this.lost = false;
       for (let k = s; k <= g; k++) { this.seen.add(k); if (!this.reachT.has(k)) this.reachT.set(k, t); }
       for (const [k, e] of this.errs) {
         if (g > k) e.left = true;
@@ -149,13 +156,26 @@
       const P = Math.max(0, ctx.pos | 0);
       const stop = !!ctx.stop;
       const settle = ctx.settle || (this.head >= 0 && this.clock - this.headT >= SETTLE);
-      // كلمة ناقصة مشتبهة تجاوزها القارئ بكلمتين ولم يعد إليها: نُنبّه الآن
+      // كلمة ناقصة أو مقطع متروك مشتبه تجاوزه القارئ بكلمتين ولم يعد إليه: نُنبّه الآن
       for (const o of [...this.open.values()]) {
-        if (o.cls === 'omitted_word' && this.head >= o.g + 2 && !this.errs.has(o.g)) this._decide(Object.assign({}, o.ev, { timeMs: this.clock }), o.g);
+        if ((o.cls === 'omitted_word' || o.cls === 'skipped_passage') && this.head >= o.g + 2 && !this.errs.has(o.g)) this._decide(Object.assign({}, o.ev, { timeMs: this.clock }), o.g);
+      }
+      // قفز عن كلمتين فأكثر لم يمرّ بهما صوته ولم يحكم فيهما «تلاوة»: مقطع متروك
+      for (let k = P; k < this.head - 2; k++) {
+        if (this.seen.has(k) || this.blind.has(k) || this.errs.has(k) || this.unsure.has(k)) continue;
+        let r = k;
+        while (r < this.head && !this.seen.has(r) && !this.blind.has(r)) r++;
+        if (r - k >= 2 && this.head >= r + 1) {
+          let busy = false;
+          for (const o of this.open.values()) if (o.g >= k && o.g < r) busy = true;
+          if (!busy) this.errs.set(k, { id: 'gap:' + k, cls: 'skipped_passage', heard: '', sent: false, left: true, back: false, tReach: null, tSusp: this.clock, tConf: this.clock });
+        }
+        k = r;
       }
       let limit = Infinity;
       for (const o of this.open.values()) {
-        if (o.cls === 'added_word' || o.g < P || this.head - o.g > this.stale) continue;
+        if (o.cls === 'added_word' || o.g < P) continue;
+        if (o.cls === 'wrong_word' && this.head - o.g > this.stale) continue;
         limit = Math.min(limit, o.g);
       }
       const openAt = (k) => { for (const o of this.open.values()) if (o.g === k && o.cls !== 'added_word') return true; return false; };
@@ -184,11 +204,20 @@
         if (!can(k)) break;
         judged.push({ i: k, st: (this.seen.has(k) || k < floor) && !this.unsure.has(k) ? 'ok' : 'skip' });
       }
+      // أخطاء حسمها «تلاوة» بعد أن اعتُمدت كلماتها: تُرسل متأخرة
+      const late = [];
+      for (const [k, e] of this.errs) {
+        if (e.sent || k >= P) continue;
+        e.sent = true; e.tSent = this.clock;
+        this.diag.unshift(e); this.diag.length = Math.min(this.diag.length, 8);
+        late.push({ i: k, heard: e.heard });
+      }
+      late.sort((a, b) => a.i - b.i);
       const notes = this.notes; this.notes = [];
       const last = judged.length ? judged[judged.length - 1].i : P - 1;
       const preview = [];
       for (let i = Math.max(P, last + 1); i <= this.head && preview.length < 12; i++) if (!this.errs.has(i)) preview.push(i);
-      return { judged, pos: judged.length ? last + 1 : P, preview, notes };
+      return { judged, pos: judged.length ? last + 1 : P, preview, notes, late };
     }
   }
 
@@ -421,6 +450,16 @@
         Engine.log.length = Math.min(Engine.log.length, 8);
       }
       if (res.judged.length) this.onFinal({ judged: res.judged, pos: res.pos, text: said(res.judged.filter((j) => j.st === 'ok').map((j) => j.i)), preview: [] });
+      // في وضع التوقف يكفي أول خطأ متأخر: يعود القارئ إليه
+      for (const x of ctx.stop ? res.late.slice(0, 1) : res.late) {
+        const e = this.adapter.errs.get(x.i);
+        if (e) {
+          const d = (a, b) => (a != null && b != null ? Math.max(0, Math.round(b - a)) : null);
+          Engine.log.unshift({ w: said([x.i]), heard: e.heard, cls: e.cls, susp: d(e.tReach, e.tSusp), conf: d(e.tSusp, e.tConf), sent: d(e.tConf, e.tSent), lag: Math.round(Engine.lag), late: true });
+          Engine.log.length = Math.min(Engine.log.length, 8);
+        }
+        this.onFinal({ judged: [], late: x, text: '', preview: [] });
+      }
       for (const n of res.notes) { try { this.onNote(n); } catch (e) { /* ignore */ } }
       if (!final && this.active) this.onPartial({ judged: [], preview: res.preview, text: '' });
     }

@@ -386,6 +386,9 @@
             onSegment: (a, seq) => this.job(a, true, seq),
             onPartial: (a, seq) => this.partial(a, seq),
           });
+          // النموذج يسمع الأصوات: إلغاء الصدى وكتم الضوضاء في المتصفح يشوّهان التلاوة (يقطعان المدود ويخفتان الحروف الهامسة)،
+          // فنطفئهما ونُبقي ضبط مستوى الصوت تلقائياً
+          this.segm.constraints = { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true };
           try { await this.segm.start(this.ctx); } catch (e) {
             // بعض المتصفحات ترفض ربط الميكروفون بسياق 16 ك.هرتز؛ نعيد بالمعدّل الافتراضي
             if (e && (e.name === 'NotAllowedError' || e.name === 'NotFoundError')) throw e;
@@ -427,7 +430,7 @@
             this.onPartial('');
             if (out.judged && out.judged.length) this.onFinal(out);
             else if (this.active) this.onStatus(out.text ? 'لم أتبيّن موضع قراءتك. تابع من حيث توقفت' : 'أستمع إليك…');
-          } else if (this.active && out.preview) this.onPartial(out);
+          } else if (this.active && out.preview) this.onPartial(Object.assign(out, { twice: true })); // تنبيه المعاينة بعد أن تراه معاينتان
         } else {
           const text = tidy(out);
           if (j.final && !text && this.active) this.onStatus('أستمع إليك…');

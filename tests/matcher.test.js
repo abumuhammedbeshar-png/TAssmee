@@ -431,4 +431,22 @@ t('التسميع على رسم المصحف: ما يكتبه التعرّف ب�
   }
 });
 
+t('توقف: معاينات «المعلّم» (twice) لا تنبّه إلى خطأ حتى تراه معاينتان متتاليتان، والنهائية تنبّه فوراً', () => {
+  const J = (arr, twice) => ({ judged: arr.map(([i, st, heard]) => ({ i, st, heard: heard || '' })), twice });
+  const s = mkStop(FATIHA);
+  const r1 = s.applyInterim(J([[0, 'ok'], [1, 'ok'], [2, 'err', 'الرحيم'], [3, 'ok']], true));
+  assert.ok(r1 && r1.error == null, JSON.stringify(r1)); assert.strictEqual(s.pos, 2); assert.ok(!s.waiting);
+  // المعاينة التالية سمعتها صحيحة: سوء سماع عابر، لا تنبيه
+  const r2 = s.applyInterim(J([[0, 'ok'], [1, 'ok'], [2, 'ok'], [3, 'ok'], [4, 'ok']], true));
+  assert.ok(!r2 || r2.error == null); assert.ok(!s.waiting); assert.notStrictEqual(s.state[2], 'err');
+  // خطأ تراه معاينتان متتاليتان: تنبيه
+  const s2 = mkStop(FATIHA);
+  assert.ok(!(s2.applyInterim(J([[0, 'ok'], [1, 'ok'], [2, 'err', 'الرحيم'], [3, 'ok']], true)) || {}).error);
+  const r3 = s2.applyInterim(J([[0, 'ok'], [1, 'ok'], [2, 'err', 'الرحيم'], [3, 'ok'], [4, 'ok']], true));
+  assert.strictEqual(r3.error, 2); assert.ok(s2.waiting);
+  // النتيجة النهائية للعبارة لا تنتظر
+  const s3 = mkStop(FATIHA);
+  assert.strictEqual(s3.apply(J([[0, 'ok'], [1, 'ok'], [2, 'err', 'الرحيم'], [3, 'ok']])).error, 2);
+});
+
 console.log(`\n${pass} passed`);

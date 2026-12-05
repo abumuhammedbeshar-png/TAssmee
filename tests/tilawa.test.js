@@ -209,8 +209,8 @@ t('كلمة زائدة: ملاحظة لا تمنع التقدّم ولا تُخ�
 t('خطأ مشتبه لم يُحسم وتجاوزه القارئ كثيراً لا يحبس ما بعده', () => {
   const r = rig(1, false);
   r.run([pos(1, 1, 1), chk('z', 'suspected', 'wrong_word', 1, 1, 2, 'x')]);
-  for (let a = 1; a <= 4; a++) for (let w = 1; w <= 4; w++) r.run([pos(1, a, w)]);
-  assert.ok(r.S.pos > 8, String(r.S.pos));
+  for (let a = 1; a <= 7; a++) for (let w = 1; w <= 4; w++) r.run([pos(1, a, w)]);
+  assert.ok(r.S.pos > 15, String(r.S.pos));
 });
 
 t('خطأ «مستحق» ثم «غير واضح» (uncertain) يُرفع: لا يُرسل ولا يحبس ما بعده', () => {
@@ -244,37 +244,34 @@ t('التأخير: الخطأ يُنبَّه إليه فور تأكيده ولو
   assert.strictEqual(d.tConf - d.tSusp, 200);
 });
 
-t('التأخير: تُعتمد الكلمة بعد ٠٫٣٥ ث من الصوت على تجاوزها، دون انتظار نهاية الكلمة التي بعدها', () => {
+t('التأخير: تُعتمد الكلمة بعد ثانية من الصوت على تجاوزها، أو حين يتجاوزها بكلمة كاملة', () => {
   const r = rig(112, false);
   r.run([pos(112, 1, 1, null, 0), pos(112, 1, 2, null, 500)]);
   assert.strictEqual(r.S.pos, 0);
-  r.run([], null, 700);
-  assert.strictEqual(r.S.pos, 0, 'لم يمضِ وقت كافٍ');
-  r.run([], null, 900);
+  r.run([], null, 1200);
+  assert.strictEqual(r.S.pos, 0, 'لم تمضِ ثانية بعد');
+  r.run([], null, 1550);
   assert.strictEqual(r.S.pos, 1);
-  // كلمة طويلة (مدّ) يقرؤها الآن: لا تُعتمد قبل أن يتجاوزها
-  r.run([], null, 1150);
+  r.run([pos(112, 1, 3, null, 1600)], null, 1700);
   assert.strictEqual(r.S.pos, 1);
-  // وقفة: لم يتغيّر موضعه ٠٫٧ ث من الصوت ← يُعتمد ما قبل الكلمة الجارية فقط
-  r.run([pos(112, 1, 3, null, 1200)], null, 1500);
-  assert.strictEqual(r.S.pos, 1);
-  r.run([], null, 1600);
+  // وقفة: لم يتغيّر موضعه ثانية من الصوت ← يُعتمد ما قبل الكلمة الجارية فقط
+  r.run([], null, 2650);
   assert.strictEqual(r.S.pos, 2);
-  r.run([], null, 1950);
+  r.run([], null, 4000);
   assert.strictEqual(r.S.pos, 2, 'الكلمة التي وقف عندها لا تُعتمد قبل أن يتجاوزها أو ينهي');
   r.run([], 'final');
   assert.strictEqual(r.S.pos, 3);
 });
 
-t('التأخير: «أحسنت، صحّحتها» بعد ٠٫٣٥ ث من تجاوز الكلمة المعادة، لا بعد كلمتين', () => {
+t('التأخير: «أحسنت، صحّحتها» بعد ثانية من تجاوز الكلمة المعادة أو حين يتجاوز التي بعدها', () => {
   const r = rig(112, true);
   const x = r.g(2, 1);
   r.run([pos(112, 1, 1, null, 100), pos(112, 1, 2, null, 400), pos(112, 1, 3, null, 700), pos(112, 1, 4, null, 1000), pos(112, 2, 1, null, 1300)]);
   r.run([pos(112, 2, 2, null, 1600), chk('e1', 'suspected', 'wrong_word', 112, 2, 1, 'رaب', false, 1600), chk('e1', 'confirmed', 'wrong_word', 112, 2, 1, 'رaب', false, 1650)]);
   assert.strictEqual(r.S.waiting, true);
   r.run([pos(112, 2, 1, W(112, 2, 1), 2600)]);
-  assert.strictEqual(r.run([pos(112, 2, 2, W(112, 2, 1), 3000)], null, 3200), null, 'لم يمضِ وقت كافٍ بعد');
-  const ok = r.run([], null, 3400);
+  assert.strictEqual(r.run([pos(112, 2, 2, W(112, 2, 1), 3000)], null, 3500), null, 'لم يمضِ وقت كافٍ بعد');
+  const ok = r.run([], null, 4050);
   assert.deepStrictEqual(ok.corrected, [x]);
 });
 
@@ -287,6 +284,51 @@ t('التأخير: الكلمة الناقصة في وضع التوقف يُنب
   assert.ok(res && res.error === x, JSON.stringify(res));
   // «تلاوة» يحسمها لاحقاً: لا تنبيه مكرّر
   assert.strictEqual(r.run([chk('o1', 'suspected', 'omitted_word', 112, 1, 3, '', true), pos(112, 2, 2, W(112, 1, 1))]), null);
+});
+
+t('سطر متروك (skipped_passage) لا يمرّ دون تنبيه مهما ابتعد القارئ، ولو تأخّر «تلاوة» في حسمه', () => {
+  // الإخلاص: يقرأ الآية ١ ثم يقفز إلى الآية ٤ (يترك الآيتين ٢ و٣)
+  for (const stop of [true, false]) {
+    const r = rig(112, stop);
+    const a2 = r.g(2, 1), a4 = r.g(4, 1);
+    r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 3), pos(112, 1, 4)]);
+    // يُنبَّه إليه فور الاشتباه، لأن القارئ صار بعده بأكثر من كلمتين
+    const res = r.run([pos(112, 4, 1, W(112, 4, 1)), chk('j1', 'suspected', 'skipped_passage', 112, 2, 1)]);
+    r.run([pos(112, 4, 2, W(112, 4, 1)), pos(112, 4, 3, W(112, 4, 1))]);
+    assert.strictEqual(r.S.state[a2], 'err', stop + ' ' + r.S.state.join(','));
+    if (stop) { assert.strictEqual(res.error, a2); assert.strictEqual(r.S.pos, a2); }
+    else for (let k = a2 + 1; k < a4; k++) assert.notStrictEqual(r.S.state[k], 'ok');
+  }
+});
+
+t('قفز عن سطر دون أي حكم من «تلاوة»: نعدّه مقطعاً متروكاً، إلا إن كان المتتبّع فاقداً للموضع', () => {
+  const r = rig(112, true);
+  const a2 = r.g(2, 1);
+  r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 3), pos(112, 1, 4)]);
+  const res = r.run([pos(112, 4, 1, W(112, 4, 1)), pos(112, 4, 2, W(112, 4, 1)), pos(112, 4, 3, W(112, 4, 1))]);
+  assert.ok(res && res.error === a2, JSON.stringify(res));
+  // المتتبّع فقد الموضع ثم عاد: لا نتّهم القارئ بما لم يُسمع
+  const q = rig(112, true);
+  q.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 3), pos(112, 1, 4)]);
+  q.run([{ type: 'position', v: 1, timeMs: 0, state: 'lost', observed: [], expected: null }]);
+  q.run([pos(112, 4, 1, W(112, 4, 1)), pos(112, 4, 2, W(112, 4, 1)), pos(112, 4, 3, W(112, 4, 1))]);
+  assert.ok(!q.S.state.includes('err'), q.S.state.join(','));
+});
+
+t('خطأ حسمه «تلاوة» بعد اعتماد الكلمة: يُخطّأ متأخراً، وفي وضع التوقف يعود القارئ إليه', () => {
+  for (const stop of [true, false]) {
+    const r = rig(112, stop);
+    const x = r.g(1, 2);
+    r.run([pos(112, 1, 1, null, 0), pos(112, 1, 2, null, 300), pos(112, 1, 3, null, 600), pos(112, 1, 4, null, 900), pos(112, 2, 1, null, 1200)]);
+    assert.ok(r.S.pos > x);
+    r.A.feed([chk('L1', 'confirmed', 'wrong_word', 112, 1, 2, 'هAء', false, 1300)]);
+    const b = r.A.batch({ pos: r.S.pos, stop });
+    assert.deepStrictEqual(b.late.map((l) => l.i), [x]);
+    const res = r.S.apply({ judged: [], late: b.late[0] });
+    assert.strictEqual(r.S.state[x], 'err');
+    if (stop) { assert.strictEqual(res.error, x); assert.strictEqual(r.S.pos, x); assert.strictEqual(r.S.waiting, true); assert.strictEqual(r.S.state[x + 1], 'p'); }
+    else assert.ok(r.S.pos > x);
+  }
 });
 
 console.log(`\n${pass} passed`);

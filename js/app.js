@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 21; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 22; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -750,7 +750,9 @@
       buzz(res.again ? [60, 50, 60] : [90, 60, 90]);
       if (S.errAlert !== 'vib') beep();
       const heard = res.heard ? ` · سمعتُ: «${esc(res.heard)}»` : ' · لم أسمعها';
-      heardBar(res.again
+      heardBar(res.late
+        ? `<b>✗ أخطأت في كلمة سابقة</b>${heard}<br><small>عُد إلى الكلمة المظلّلة وأعد القراءة منها</small>`
+        : res.again
         ? `<b>✗ ما زلت عند الكلمة المظلّلة</b>${heard}<br><small>أعد قراءتها صحيحةً لتتابع، أو اضغط زر التلقين</small>`
         : `<b>✗ أخطأت هنا</b>${heard}<br><small>أعد قراءة الكلمة المظلّلة صحيحةً لتتابع</small>`, 'bad');
       R.log = '';
