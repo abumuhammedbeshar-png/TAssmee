@@ -40,5 +40,12 @@ service cloud.firestore {
         allow delete: if isAdmin();
       }
     }
+
+    // إعدادات التطبيق التي يغيّرها المدير من «لوحة المدير» (مثل إيقاف محرّك تسميع):
+    // يقرؤها الجميع (حتى الزائر قبل التسجيل)، ولا يكتبها إلا المدير
+    match /config/{doc} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
   }
 }

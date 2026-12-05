@@ -63,7 +63,7 @@
         <div class="brand">
           <span class="logo" aria-hidden="true"><img src="icons/icon-192.png" alt=""></span>
           <b>تسميع</b>
-          <button class="icon light admin-only" data-act="admin" aria-label="إدارة المستخدمين" hidden><svg><use href="#i-users"/></svg></button>
+          <button class="icon light admin-only" data-act="admin" aria-label="لوحة المدير" hidden><svg><use href="#i-users"/></svg></button>
           <button class="icon light" data-act="guide" aria-label="كيف يعمل التطبيق؟"><svg><use href="#i-help"/></svg></button>
           <button class="icon light" data-act="share" aria-label="شارك التطبيق"><svg><use href="#i-share"/></svg></button>
           <button class="icon light" data-act="settings" aria-label="الإعدادات"><svg><use href="#i-gear"/></svg></button>
@@ -247,11 +247,13 @@
 <section id="admin" class="screen" hidden>
   <header class="rbar">
     <button class="icon" id="adm-back" aria-label="رجوع"><svg><use href="#i-back"/></svg></button>
-    <div class="rtitle"><h2>إدارة المستخدمين</h2><p id="adm-sub"></p></div>
+    <div class="rtitle"><h2>لوحة المدير</h2><p id="adm-sub"></p></div>
     <button class="icon" id="adm-csv" aria-label="تصدير القائمة CSV"><svg><use href="#i-download"/></svg></button>
     <button class="icon" id="adm-refresh" aria-label="تحديث"><svg><use href="#i-redo"/></svg></button>
   </header>
   <div class="adm-body">
+    <div class="engadm" id="adm-eng"></div>
+    <h3 class="adm-h">المستخدمون</h3>
     <div class="stats four" id="adm-stats"></div>
     <label class="search"><svg><use href="#i-search"/></svg><input id="adm-q" type="search" placeholder="ابحث بالاسم أو البريد" autocomplete="off"></label>
     <div class="seg four" id="adm-filter">

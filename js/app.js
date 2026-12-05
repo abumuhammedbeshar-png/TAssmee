@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 22; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 23; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -384,17 +384,30 @@
   const ctcSupported = () => !!(window.Worker && window.WebAssembly && window.caches);
   // ما يلزم «المعلّم» ليعمل دون إنترنت: النموذج، ومحرّك التشغيل، ونص المصحف كاملاً (يُحدَّث في offlineCheck)
   const OFF = { model: false, runtime: false, quran: false, checked: false };
+  /*
+   * المحرّكات التي أوقفها المدير من «لوحة المدير» (Firestore: config/app.engineOff)، تصل كل المستخدمين دون رفع ملفات.
+   * تُحفظ آخر نسخة على الجهاز فتعمل دون اتصال. الإيقاف يخصّ تسميع القرآن والتمارين؛ الكتب والبحث بالتلاوة على تعرّف المتصفح دائماً.
+   */
+  const ENG_KEYS = ['ctc', 'tilawa', 'browser', 'server'];
+  const cleanOff = (o) => { const r = {}; for (const k of ENG_KEYS) if (o && o[k] === true) r[k] = true; return r; };
+  let ENGOFF = cleanOff(store.get('engOff', {}));
+  const engOn = (e) => !ENGOFF[e];
+  const engAvail = (e) => (e === 'ctc' ? ctcSupported() : e === 'tilawa' ? tlSupported() : e === 'browser' ? !!SR : e === 'server' ? !!String(S.server || '').trim() : false);
+  /** «تلقائي»: أول محرّك متاح غير موقوف: «المعلّم» ثم «تلاوة» ثم تعرّف المتصفح */
   function autoEngine() {
-    return ctcSupported() ? 'ctc' : 'browser';
+    for (const e of ['ctc', 'tilawa', 'browser']) if (engOn(e) && engAvail(e)) return e;
+    return ctcSupported() ? 'ctc' : 'browser'; // كل المتاح موقوف (لا يحدث عادةً): لا نترك القارئ دون محرّك
   }
   // kind: 'quran' (تسميع سورة) · 'search' (البحث بالتلاوة) · غير ذلك (الكتب)
   const engineFor = (kind) => {
     if (kind !== 'quran' && kind !== 'search') return 'browser';
     let e = S.engine === 'auto' ? autoEngine() : S.engine;
     if (e === 'tilawa' && !tlSupported()) e = autoEngine();
+    // محرّك أوقفه المدير: نستعمل أول محرّك متاح غير موقوف
+    if (kind === 'quran' && !engOn(e)) e = autoEngine();
     // دون إنترنت: تعرّف المتصفح والخادم لا يعملان، و«المعلّم» أو «تلاوة» يعمل إن كان محفوظاً على الجهاز
     if (kind === 'quran' && !navigator.onLine && ctcSupported()) {
-      const ctcOff = OFF.model && OFF.runtime, tlOff = tlSupported() && tlOffline();
+      const ctcOff = engOn('ctc') && OFF.model && OFF.runtime, tlOff = engOn('tilawa') && tlSupported() && tlOffline();
       if (e === 'tilawa' ? !tlOff : e === 'ctc' ? !ctcOff : true) { if (ctcOff) e = 'ctc'; else if (tlOff) e = 'tilawa'; }
     }
     // «المعلّم» و«تلاوة» يقارنان بما يجب أن يُقرأ، فلا يصلحان للبحث عن آية مجهولة
@@ -479,7 +492,8 @@
   function renderEngPill() {
     const row = $('#r-engrow');
     if (!row) return;
-    const show = R.kind === 'quran' && (ctcSupported() || tlSupported());
+    // يظهر حين يكون هناك ما يُبدَّل إليه: محرّكان متاحان على الأقل لم يوقفهما المدير
+    const show = R.kind === 'quran' && ['ctc', 'tilawa', 'browser'].filter((e) => engOn(e) && engAvail(e)).length >= 2;
     row.hidden = !show;
     if (show) $('#r-eng-n').textContent = ENGINE_SHORT[engineFor('quran')] || '';
   }
@@ -507,7 +521,7 @@
   }
   function openEngSwitch() {
     const cur = engineFor('quran');
-    const list = ['ctc', 'tilawa', 'browser'].filter((e) => (e === 'tilawa' ? tlSupported() : e === 'ctc' ? ctcSupported() : !!SR) || e === cur);
+    const list = ['ctc', 'tilawa', 'browser'].filter((e) => (engOn(e) && engAvail(e)) || e === cur);
     openSheet(`<h3>محرّك التسميع</h3>
       <p class="note">جرّب «المعلّم» و«تلاوة» وبدّل بينهما متى شئت؛ تقدّمك محفوظ ولا يتأثر بالتبديل. اختر الأدق مع صوتك وطريقة قراءتك.</p>
       <div class="englist">${list.map((e) => `<button type="button" class="engopt" data-eng="${e}" aria-pressed="${e === cur}"><span class="dot"></span><span class="tx"><b>${ENG_INFO[e].t}</b><span>${ENG_INFO[e].d}</span><span class="tag" data-tag="${e}"></span></span></button>`).join('')}</div>
@@ -520,11 +534,30 @@
       setTimeout(closeSheet, 250);
     }));
   }
+  /** إعدادات المحرّكات من المدير (config/app.engineOff): تُطبَّق فوراً، وتُحفظ للعمل دون اتصال */
+  function applyEngCfg(off) {
+    const next = cleanOff(off);
+    if (JSON.stringify(next) === JSON.stringify(ENGOFF)) return;
+    ENGOFF = next;
+    store.set('engOff', ENGOFF);
+    // محرّك يعمل الآن وقد أُوقف: نوقف الاستماع ونُعلم القارئ
+    if (R.listener && R.kind === 'quran' && R.leng && !engOn(R.leng)) {
+      stopListening();
+      toast(`أوقفت إدارة التطبيق ${ENGINE_SHORT[R.leng] || ''}، فيُستعمل الآن ${ENGINE_SHORT[engineFor('quran')] || ''}. اضغط الميكروفون وتابع`, 5000);
+    }
+    const C = window.ASR.CtcEngine, T = TLE();
+    if (!engOn('ctc') && C.ready && !R.listener) C.reset();
+    if (!engOn('tilawa') && T && T.ready && !R.listener) T.reset();
+    renderEngPill(); renderOffNote(); renderTlNote();
+    if ($('#eng-panel') && $('#sheet .seg[data-k="engine"]')) openSettings();
+    if (!$('#admin').hidden) renderEngAdmin();
+  }
+
   /** بطاقة في الصفحة الرئيسية (مرة واحدة): «تلاوة» متاح إلى جانب «المعلّم»، والتبديل بينهما ممكن */
   function renderTlNote() {
     const el = $('#tlnote');
     if (!el) return;
-    if (!tlSupported() || store.get('tlNoteHide') || S.engine === 'tilawa' || !$('#offnote') || $('#offnote').innerHTML.trim()) { el.innerHTML = ''; return; }
+    if (!tlSupported() || !engOn('tilawa') || store.get('tlNoteHide') || S.engine === 'tilawa' || !$('#offnote') || $('#offnote').innerHTML.trim()) { el.innerHTML = ''; return; }
     el.innerHTML = `<div class="offnote"><span class="ic"><svg><use href="#i-swap"/></svg></span>
       <div class="tx"><b>جديد: محرّك «تلاوة» إلى جانب «المعلّم»</b><span>يتابعك كلمةً كلمة أثناء القراءة. تستطيع التبديل بين المحرّكين متى شئت من زر «المحرّك» في شاشة التسميع أو من الإعدادات.</span>
       <div class="acts"><button class="btn sm gold" type="button" id="tl-try">جرّب «تلاوة»</button><button class="btn sm ghost light" type="button" id="tl-later">حسناً</button></div></div></div>`;
@@ -809,6 +842,7 @@
       return;
     }
     R.listener = L;
+    R.leng = engineFor(R.kind);
     L.start();
     if (!R.t0) R.t0 = Date.now();
     try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then((w) => { R.wake = w; }, () => {}); } catch (e) { /* ignore */ }
@@ -1660,7 +1694,7 @@
       <div class="field"><span>تنبيه الخطأ</span>${seg('errAlert', [['both', 'صوت واهتزاز'], ['vib', 'اهتزاز فقط']])}</div>
       <label class="field"><span>حجم الخط: <b id="st-fv">${AR(S.font)}</b></span><input type="range" id="st-font" min="20" max="44" step="1" value="${S.font}"></label>
       <label class="field"><span>القارئ</span><select id="st-rec">${opt(RECITERS, S.reciter)}</select></label>
-      <div class="field"><span>محرّك التعرّف على التلاوة</span>${seg('engine', [['auto', 'تلقائي'], ['ctc', 'المعلّم · على الجهاز'], ...(tlSupported() || S.engine === 'tilawa' ? [['tilawa', 'تلاوة · على الجهاز (جديد)']] : []), ['browser', 'المتصفح · فوري'], ['server', 'خادم خاص']], 'two')}<div id="eng-panel" class="engpanel"></div></div>
+      <div class="field"><span>محرّك التعرّف على التلاوة</span>${seg('engine', [['auto', 'تلقائي'], ['ctc', 'المعلّم · على الجهاز'], ...(tlSupported() || S.engine === 'tilawa' ? [['tilawa', 'تلاوة · على الجهاز (جديد)']] : []), ['browser', 'المتصفح · فوري'], ['server', 'خادم خاص']].filter(([v]) => v === 'auto' || engOn(v)), 'two')}<div id="eng-panel" class="engpanel"></div></div>
       <div class="field"><span>«المعلّم» بالإنترنت ودونه</span><div id="off-panel" class="engpanel"></div></div>
       <label class="field"><span>لهجة تعرّف المتصفح</span><select id="st-lang">${opt(DIALECTS, S.lang)}</select></label>
       <label class="field"><span>الهدف اليومي (عدد الكلمات)</span><input type="number" id="st-goal" min="10" step="10" inputmode="numeric" value="${S.goal}"></label>
@@ -1718,7 +1752,11 @@
     const box = $('#eng-panel');
     if (!box) return;
     const books = '<p class="note">الكتب تستخدم تعرّف المتصفح دائماً، لأن نماذج التلاوة مدرَّبة على القرآن وحده.</p>';
-    const swap = tlSupported() ? '<p class="note"><b>«المعلّم» أم «تلاوة»؟</b> كلاهما يعمل على جهازك ودون إنترنت بعد تحميله. جرّب الاثنين وبدّل بينهما متى شئت من هنا أو من زر «المحرّك» أسفل شاشة التسميع؛ تقدّمك لا يتأثر بالتبديل.</p>' : '';
+    if (S.engine !== 'auto' && !engOn(S.engine)) {
+      box.innerHTML = `<p class="note"><b>أوقفت إدارة التطبيق ${esc(ENGINE_SHORT[S.engine] || S.engine)}</b>، فيُستعمل الآن ${esc(ENGINE_NAME[engineFor('quran')])}. اختر محرّكاً آخر من الأعلى إن شئت.</p>`;
+      return;
+    }
+    const swap = tlSupported() && engOn('ctc') && engOn('tilawa') ? '<p class="note"><b>«المعلّم» أم «تلاوة»؟</b> كلاهما يعمل على جهازك ودون إنترنت بعد تحميله. جرّب الاثنين وبدّل بينهما متى شئت من هنا أو من زر «المحرّك» أسفل شاشة التسميع؛ تقدّمك لا يتأثر بالتبديل.</p>' : '';
     if (S.engine === 'tilawa') {
       const T = TLE();
       if (!T) { box.innerHTML = '<p class="note">«تلاوة» غير متاح في هذه النسخة. حدّث التطبيق من زر التحديث أدناه.</p>'; return; }
@@ -1859,7 +1897,7 @@
   function renderOffNote() {
     const el = $('#offnote');
     if (!el || el.dataset.busy) return;
-    if (!ctcSupported() || !OFF.checked || offlineReady() || (S.engine === 'tilawa' && tlOffline()) || store.get('offNoteHide')) { el.innerHTML = ''; return; }
+    if (!ctcSupported() || !engOn('ctc') || !OFF.checked || offlineReady() || (S.engine === 'tilawa' && tlOffline()) || store.get('offNoteHide')) { el.innerHTML = ''; return; }
     const part = OFF.model;
     el.innerHTML = `<div class="offnote"><span class="ic"><svg><use href="#i-offline"/></svg></span>
       <div class="tx"><b>سمّع القرآن دون إنترنت</b><span id="off-st">${part ? 'بقيت خطوة: احفظ محرّك التشغيل ونص المصحف على جهازك.' : 'نزّل «المعلّم» مرة واحدة (نحو ٣٥ م.ب)، فيعمل التسميع بالإنترنت ودونه، ويبقى صوتك على جهازك.'}</span>
@@ -1878,6 +1916,7 @@
   function renderOffPanel() {
     const box = $('#off-panel');
     if (!box) return;
+    if (!engOn('ctc')) { box.innerHTML = '<p class="note">«المعلّم» موقوف الآن من إدارة التطبيق.</p>'; return; }
     if (!ctcSupported()) { box.innerHTML = '<p class="note">متصفحك لا يدعم تشغيل «المعلّم» على الجهاز، فالتسميع بالصوت يحتاج الإنترنت. جرّب نسخة حديثة من Chrome.</p>'; return; }
     const li = (ok, t) => `<li class="${ok ? 'ok' : ''}"><i>${ok ? '✓' : '○'}</i>${t}</li>`;
     const ready = offlineReady();
@@ -2110,6 +2149,8 @@
   }
   function initAuth() {
     if (!Cloud || !Cloud.configured) return;
+    // إعدادات المدير (المحرّكات الموقوفة) للجميع، وتُحدَّث فور تغييرها
+    Cloud.watchConfig((d) => applyEngCfg((d && d.engineOff) || {})).catch(() => {});
     const last = store.get('lastUser', null);
     if (Cloud.requireLogin && !last && !trialOpen()) showAuth('loading');
     Cloud.onChange(onUser).catch((e) => {
@@ -2131,7 +2172,45 @@
     setTimeout(() => { const b = $('#acct-login'); if (b) b.onclick = () => { closeSheet(); showAuth('form'); }; }, 0);
     return `<div class="acct"><div class="avatar">${initials(p.name || u.displayName, u.email)}</div>
       <div style="flex:1;min-width:0"><b>${esc(p.name || u.displayName || 'مستخدم')}${Cloud.isAdmin ? '<span class="role">مدير</span>' : ''}</b><span dir="ltr">${esc(u.email)}</span></div></div>
-      <div class="row" style="margin-top:0">${Cloud.isAdmin ? '<button class="btn ghost sm" type="button" data-act="admin"><svg><use href="#i-users"/></svg>إدارة المستخدمين</button>' : ''}<button class="btn ghost sm" type="button" data-act="logout"><svg><use href="#i-logout"/></svg>تسجيل الخروج</button></div>`;
+      <div class="row" style="margin-top:0">${Cloud.isAdmin ? '<button class="btn ghost sm" type="button" data-act="admin"><svg><use href="#i-users"/></svg>لوحة المدير</button>' : ''}<button class="btn ghost sm" type="button" data-act="logout"><svg><use href="#i-logout"/></svg>تسجيل الخروج</button></div>`;
+  }
+
+  /* ================= لوحة المدير: المحرّكات ================= */
+  const ENG_ADM = [
+    ['ctc', '«المعلّم»', 'على الجهاز · يصحّح بعد كل وقفة'],
+    ['tilawa', '«تلاوة»', 'على الجهاز · يتابع كلمةً كلمة'],
+    ['browser', 'تعرّف المتصفح', 'يحتاج الإنترنت · سريع'],
+    ['server', 'خادم خاص', 'لمن أدخل رابط خادم في الإعدادات'],
+  ];
+  function renderEngAdmin() {
+    const box = $('#adm-eng');
+    if (!box) return;
+    box.innerHTML = `<h3>محرّكات التسميع</h3>
+      <p class="note">أوقف أي محرّك أو شغّله، فيصل التغيير إلى جميع المستخدمين خلال لحظات دون رفع ملفات. من كان يستعمل محرّكاً موقوفاً ينتقل تلقائياً إلى أول محرّك يعمل («المعلّم» ثم «تلاوة» ثم المتصفح). يخصّ هذا تسميع القرآن والتمارين؛ الكتب والبحث بالتلاوة على تعرّف المتصفح دائماً.</p>
+      <div class="englist">${ENG_ADM.map(([e, t, d]) => `<button type="button" class="engtog" data-eng="${e}" aria-pressed="${engOn(e)}"><span class="tx"><b>${t}</b><span>${d}</span></span><span class="state">${engOn(e) ? 'يعمل' : 'موقوف'}</span><span class="sw" aria-hidden="true"></span></button>`).join('')}</div>
+      <p class="note" id="adm-eng-st"></p>`;
+    $$('#adm-eng .engtog').forEach((b) => b.addEventListener('click', async () => {
+      const e = b.dataset.eng, st = $('#adm-eng-st');
+      const off = Object.assign({}, ENGOFF);
+      if (off[e]) delete off[e]; else off[e] = true;
+      if (['ctc', 'tilawa', 'browser'].every((k) => off[k])) { toast('لا بدّ أن يبقى واحد على الأقل من «المعلّم» و«تلاوة» والمتصفح', 4000); return; }
+      $$('#adm-eng .engtog').forEach((x) => { x.disabled = true; });
+      st.textContent = 'جارٍ الحفظ…';
+      try {
+        const full = {};
+        for (const k of ENG_KEYS) full[k] = !!off[k];
+        await Cloud.setConfig({ engineOff: full });
+        applyEngCfg(off);
+        renderEngAdmin();
+        toast(`${ENG_ADM.find((x) => x[0] === e)[1]} ${off[e] ? 'موقوف الآن عند جميع المستخدمين' : 'يعمل الآن عند جميع المستخدمين'}`, 3500);
+      } catch (er) {
+        console.error(er);
+        $$('#adm-eng .engtog').forEach((x) => { x.disabled = false; });
+        st.textContent = er && er.code === 'permission-denied'
+          ? 'لم يُسمح بالحفظ: انسخ ملف firestore.rules الجديد إلى Firebase (Firestore Database ← Rules ← Publish) ثم أعد المحاولة.'
+          : 'تعذّر الحفظ: ' + authErr(er);
+      }
+    }));
   }
 
   /* ================= لوحة إدارة المستخدمين ================= */
@@ -2142,6 +2221,7 @@
     $('#admin').hidden = false;
     document.body.style.overflow = 'hidden';
     pushNav();
+    renderEngAdmin();
     await loadAdmin();
   }
   function closeAdmin() { $('#admin').hidden = true; if (!topOpen()) document.body.style.overflow = ''; }

@@ -224,6 +224,20 @@ h1,h2,h3,h4{margin:0;line-height:1.25;text-wrap:balance}
 .engopt .tx span{font-size:13.5px;color:var(--muted);line-height:1.6}
 .engopt .tag{font-size:12px;color:var(--ok);font-weight:600}
 .engopt .tag.need{color:var(--muted);font-weight:400}
+.engadm{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px;margin-bottom:14px}
+.engadm h3,.adm-h{margin:0 0 6px;font-size:17px}
+.adm-h{margin:4px 2px 10px}
+.engtog{display:flex;gap:10px;align-items:center;text-align:start;width:100%;padding:11px 12px;border-radius:14px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink);font:inherit;cursor:pointer}
+.engtog .tx{display:grid;gap:2px;flex:1}
+.engtog .tx b{font-size:15.5px}
+.engtog .tx span{font-size:13px;color:var(--muted)}
+.engtog .state{font-size:13px;font-weight:600;color:var(--err)}
+.engtog[aria-pressed="true"] .state{color:var(--ok)}
+.engtog .sw{flex:none;width:44px;height:26px;border-radius:13px;background:var(--line);position:relative;transition:background .2s}
+.engtog .sw::after{content:"";position:absolute;top:3px;inset-inline-start:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgb(0 0 0/.25);transition:inset-inline-start .2s}
+.engtog[aria-pressed="true"] .sw{background:var(--ok)}
+.engtog[aria-pressed="true"] .sw::after{inset-inline-start:21px}
+.engtog:disabled{opacity:.6}
 .tl-credit{font-size:12px;opacity:.8}
 .heard small{color:var(--muted);font-size:13px}
 .controls{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;margin-top:2px}

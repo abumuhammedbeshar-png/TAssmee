@@ -2,6 +2,7 @@
  * cloud.js — الحسابات وإدارة المستخدمين عبر Firebase
  *  - Authentication: إنشاء حساب، دخول، تفعيل البريد، استعادة كلمة المرور
  *  - Firestore: users/{uid} (الملف الشخصي والإحصاءات) و users/{uid}/sessions (سجلّ الجلسات)
+ *    و config/app (إعدادات يغيّرها المدير من التطبيق فتصل الجميع: المحرّكات الموقوفة)
  * يُحمَّل SDK من خوادم Google عند الحاجة فقط، فإن لم تُملأ config.js يعمل التطبيق دون حسابات.
  */
 (function (root) {
@@ -130,6 +131,17 @@
       return snap.docs.map((d) => d.data());
     },
     async setStatus(uid, status) { await load(); await F.updateDoc(userRef(uid), { status }); },
+
+    /* ---------- إعدادات التطبيق للجميع (config/app) ---------- */
+    /** يستمع لإعدادات المدير: cb(data) أول مرة وعند كل تغيير. يقرؤها الزائر أيضاً (القواعد: read للجميع) */
+    async watchConfig(cb) {
+      await load();
+      return F.onSnapshot(F.doc(db, 'config', 'app'), (s) => cb(s.exists() ? s.data() || {} : {}), (e) => { console.warn('config:', e && e.code); });
+    },
+    async setConfig(patch) {
+      await load();
+      await F.setDoc(F.doc(db, 'config', 'app'), Object.assign({}, patch, { updatedAt: F.serverTimestamp(), updatedBy: (this.user && this.user.email) || '' }), { merge: true });
+    },
     async setRole(uid, role) { await load(); await F.updateDoc(userRef(uid), { role }); },
   };
 
