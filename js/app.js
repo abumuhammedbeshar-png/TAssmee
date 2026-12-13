@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 29; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 30; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -512,7 +512,7 @@
   /* ---------- التبديل بين المحرّكات: «المعلّم» و«تلاوة» (وتعرّف المتصفح) ---------- */
   const ENG_INFO = {
     ctc: { t: '«المعلّم»', d: 'يسمع الأصوات ويقارنها بالآية حرفاً حرفاً، ويصحّح بعد كل وقفة قصيرة، ويتتبّع الحركات إن شغّلتها من الإعدادات. نحو ٣٣ م.ب.' },
-    tilawa: { t: '«تلاوة»', d: 'جديد: يتابعك كلمةً كلمة أثناء القراءة دون أن ينتظر وقفتك، وينبّهك إلى الكلمة الخاطئة أو الناقصة أو المقطع المتجاوَز. لا يتتبّع الحركات. نحو ٣٤ م.ب.' },
+    tilawa: { t: '«تلاوة»', d: 'جديد: يتابعك كلمةً كلمة أثناء القراءة دون أن ينتظر وقفتك، وينبّهك إلى الكلمة الخاطئة أو الناقصة أو المقطع المتجاوَز. لا يتتبّع الحركات. نحو ٣٢ م.ب.' },
     browser: { t: 'تعرّف المتصفح', d: 'فوري ولا يحتاج تحميلاً، لكنه يحتاج الإنترنت وغير مدرَّب على التلاوة.' },
   };
   /** حالة المحرّك على الجهاز: جاهز / محفوظ / يحتاج تحميلاً */
@@ -731,11 +731,13 @@
       <div class="pglegend"><span><i class="d e"></i>أخطأت فيها</span><span><i class="d ok"></i>أتقنتها</span><span><i class="d"></i>لم تُسمَّع</span></div>
       <div id="pg-act" class="pgact"></div>
       ${X.from ? '<button class="btn ghost wide" id="pg-full" type="button">افتح السورة كاملة</button>' : ''}`);
+    // المعروض الآن هو هذه الصفحة وحدها (سورة في صفحة واحدة، أو صفحة فُتحت وحدها)
+    const alone = (p) => R.pages.length === 1 && R.pages[0].p === p;
     const show = (p) => {
       $$('.pgc', body).forEach((b) => b.classList.toggle('sel', +b.dataset.p === p));
       const sp = X.spages.find((x) => x.p === p), f = info(p), pg = here.get(p);
       $('#pg-act').innerHTML = `<div class="pgact-h"><b>صفحة ${AR(p)}</b> · الجزء ${AR(sp.juz)}<span class="${f.cls}">${esc(f.txt)}</span></div>
-        <div class="row">${pg ? '<button class="btn ghost" id="pa-here" type="button">ابدأ من هذه الصفحة</button>' : `<button class="btn ghost" id="pa-open" type="button">افتح السورة من هنا</button>`}<button class="btn primary" id="pa-only" type="button">سمّع هذه الصفحة وحدها</button></div>`;
+        <div class="row">${pg ? '<button class="btn ghost" id="pa-here" type="button">ابدأ من هذه الصفحة</button>' : `<button class="btn ghost" id="pa-open" type="button">افتح السورة من هنا</button>`}${alone(p) ? '' : '<button class="btn primary" id="pa-only" type="button">سمّع هذه الصفحة وحدها</button>'}</div>`;
       const h = $('#pa-here');
       if (h) h.onclick = async () => {
         closeSheet();
@@ -750,7 +752,8 @@
       };
       const op = $('#pa-open');
       if (op) op.onclick = () => { closeSheet(); openSurah(n, { page: p }); };
-      $('#pa-only').onclick = () => { closeSheet(); openPage(p, n); };
+      const po = $('#pa-only');
+      if (po) po.onclick = () => { closeSheet(); openPage(p, n); };
     };
     $$('.pgc', body).forEach((b) => { b.onclick = () => show(+b.dataset.p); });
     const fb = $('#pg-full');
@@ -1248,7 +1251,7 @@
       const badge = m ? (m.done ? '<span class="badge done">محفوظة</span>' : m.pct >= 5 ? `<span class="badge part">${AR(m.pct)}٪</span>` : '') : '';
       return `<li><button class="srow" data-s="${s.n}"><span class="num"><svg><use href="#i-star8"/></svg><span>${AR(s.n)}</span></span>` +
         `<div><div class="sname">${esc(shortName(s.name))}</div><div class="smeta">${typeAr(s.type)} · ${AR(s.ayahs)} آية</div></div>${badge}</button></li>`;
-    }).join('') : '<li class="empty">لا توجد سورة بهذا الاسم</li>') + pgRows;
+    }).join('') : /^ص/.test(qn) && /\d/.test(qn) ? '<li class="empty">لا توجد صفحة بهذا الرقم: صفحات المصحف من ١ إلى ٦٠٤</li>' : '<li class="empty">لا توجد سورة بهذا الاسم</li>') + pgRows;
   }
   /** الصفحات التي أخطأ فيها في آخر تسميع لها، الأحدث أولاً */
   function renderRevPages() {
@@ -1309,7 +1312,7 @@
       // للتقدّم في حفظ السورة: هذه الجلسة جزء منها لا السورة كلها
       extra.full = s.ayahs.reduce((c, a) => c + toks(a).length, 0);
     }
-    openReader({ kind: 'quran', ref: n, title: 'سورة ' + shortName(s.name), sub, blocks, lang: S.lang, pos: o.pos, ayah: o.ayah, restore: o.restore, extra });
+    if (openReader({ kind: 'quran', ref: n, title: 'سورة ' + shortName(s.name), sub, blocks, lang: S.lang, pos: o.pos, ayah: o.ayah, restore: o.restore, extra }) === false) return;
     if (o.page && R.pages) { const pg = R.pages.find((x) => x.p === o.page); if (pg && !o.restore && pg.start) { R.sess.setPos(pg.start); paintAll(); updateStats(); requestAnimationFrame(() => scrollToCur(true)); } }
   }
   /** صفحة من المصحف وحدها (أو جزء السورة n منها) */
@@ -1923,7 +1926,7 @@
       <h2 class="sec">السور المحفوظة · ${AR(done.length)} من ١١٤</h2>
       ${done.length ? `<div class="chipsrow">${done.map((n) => `<span class="mchip">${esc(sname(n))}</span>`).join('')}</div>` : '<p class="note">تُحسب السورة محفوظة إذا بلغ إتقانها ٨٥٪: سمّعها كاملة والنص مخفيّ، وتمرّن عليها.</p>'}
       <h2 class="sec">آخر الجلسات</h2>
-      ${ss.length ? `<ul class="hist">${ss.slice(0, 15).map((s) => `<li><span class="acc ${s.accuracy >= 90 ? 'g' : s.accuracy >= 70 ? 'm' : 'b'}">${AR(s.accuracy)}٪</span><div><b>${esc(s.title)}</b><span>${esc(when(s.date))} · ${s.kind === 'quiz' ? `${AR(s.qn || 0)} أسئلة · +${AR(s.xp || 0)} نقطة` : `${AR(s.judged)} كلمة${s.err ? ' · ' + AR(s.err) + ' أخطاء' : ''}${s.hidden ? ' · النص مخفي' : ''}`}</span></div></li>`).join('')}</ul>` : '<p class="note">لا توجد جلسات بعد. افتح سورة أو كتاباً وابدأ التسميع.</p>'}`;
+      ${ss.length ? `<ul class="hist">${ss.slice(0, 15).map((s) => `<li><span class="acc ${s.accuracy >= 90 ? 'g' : s.accuracy >= 70 ? 'm' : 'b'}">${AR(s.accuracy)}٪</span><div><b>${esc(s.title)}</b><span>${esc(when(s.date))} · ${s.kind === 'quiz' ? `${AR(s.qn || 0)} أسئلة · +${AR(s.xp || 0)} نقطة` : `${AR(s.judged)} كلمة${s.err ? ' · ' + errWord(s.err) : ''}${s.hidden ? ' · النص مخفي' : ''}`}</span></div></li>`).join('')}</ul>` : '<p class="note">لا توجد جلسات بعد. افتح سورة أو كتاباً وابدأ التسميع.</p>'}`;
     if (window.Quiz && Quiz.bindProgress) Quiz.bindProgress($('#progress'));
   }
 
@@ -1950,7 +1953,7 @@
       <div class="row" style="margin-top:0"><button class="btn ghost" type="button" data-act="guide"><svg><use href="#i-help"/></svg>كيف يعمل التطبيق؟</button><button class="btn ghost" type="button" data-act="guide-reset"><svg><use href="#i-bulb"/></svg>أعد عرض إرشادات الشاشات</button></div>
       <button class="btn ghost" type="button" data-act="share"><svg><use href="#i-share"/></svg>شارك التطبيق مع غيرك</button>
       <button class="btn danger" id="st-wipe"><svg><use href="#i-trash"/></svg>مسح كل البيانات المحفوظة</button>
-      <p class="note">نص المصحف من مشروع «تنزيل» (tanzil.net) دون تعديل، عبر خدمة AlQuran.cloud، والتلاوات من خدمة Islamic Network. الكتب التي ترفعها تبقى على جهازك ولا تُرسل إلى أي خادم.</p>
+      <p class="note">نص المصحف وخطّه من مجمع الملك فهد لطباعة المصحف الشريف (رواية حفص برسم مصحف المدينة، الإصدار ١٨) دون تعديل، مضمَّن في التطبيق. والتلاوات من خدمة Islamic Network. الكتب التي ترفعها تبقى على جهازك ولا تُرسل إلى أي خادم.</p>
       <p class="note tl-credit">محرّك «تلاوة» من مشروع Tilawa مفتوح المصدر (tilawa.dev، رخصة MIT)، ونموذجه برخصة CC BY 4.0. و«المعلّم» نموذج HisnLabs Tajweed v2 (Apache-2.0).</p>
     </div>`);
     $$('#sheet .seg').forEach((sg) => sg.addEventListener('click', (e) => {
@@ -2045,7 +2048,7 @@
     }
     if (S.engine === 'auto') {
       const e = autoEngine();
-      box.innerHTML = `<p class="note">يستخدم «المعلّم» على جهازك إن كان متصفحك يدعمه، وإلا تعرّف المتصفح.</p>
+      box.innerHTML = `<p class="note">يستخدم «المعلّم» على جهازك إن كان متصفحك يدعمه، ثم «تلاوة»، وإلا تعرّف المتصفح.</p>
         <p class="note"><b>على جهازك الآن:</b> ${esc(ENGINE_NAME[e])}</p>${swap}${books}`;
     } else if (S.engine === 'ctc') {
       const C = window.ASR.CtcEngine;
@@ -2438,7 +2441,6 @@
         <div class="row" style="margin-top:0"><button class="btn primary sm" type="button" data-act="signup">أنشئ حساباً</button><button class="btn ghost sm" type="button" data-act="login">دخول</button></div>`;
     }
     const p = Cloud.profile || {};
-    setTimeout(() => { const b = $('#acct-login'); if (b) b.onclick = () => { closeSheet(); showAuth('form'); }; }, 0);
     return `<div class="acct"><div class="avatar">${initials(p.name || u.displayName, u.email)}</div>
       <div style="flex:1;min-width:0"><b>${esc(p.name || u.displayName || 'مستخدم')}${Cloud.isAdmin ? '<span class="role">مدير</span>' : ''}</b><span dir="ltr">${esc(u.email)}</span></div></div>
       <div class="row" style="margin-top:0">${Cloud.isAdmin ? '<button class="btn ghost sm" type="button" data-act="admin"><svg><use href="#i-users"/></svg>لوحة المدير</button>' : ''}<button class="btn ghost sm" type="button" data-act="logout"><svg><use href="#i-logout"/></svg>تسجيل الخروج</button></div>`;
@@ -2556,7 +2558,7 @@
       const ss = await Cloud.userSessions(uid);
       const ul = $('#u-sess');
       if (!ul) return;
-      ul.innerHTML = ss.length ? ss.map((r) => `<li><span class="acc ${r.accuracy >= 90 ? 'g' : r.accuracy >= 70 ? 'm' : 'b'}">${AR(r.accuracy || 0)}٪</span><div><b>${esc(r.title || '')}</b><span>${esc(ago(Cloud.ms(r.date)))} · ${AR(r.judged || 0)} كلمة${r.err ? ' · ' + AR(r.err) + ' أخطاء' : ''}</span></div></li>`).join('')
+      ul.innerHTML = ss.length ? ss.map((r) => `<li><span class="acc ${r.accuracy >= 90 ? 'g' : r.accuracy >= 70 ? 'm' : 'b'}">${AR(r.accuracy || 0)}٪</span><div><b>${esc(r.title || '')}</b><span>${esc(ago(Cloud.ms(r.date)))} · ${AR(r.judged || 0)} كلمة${r.err ? ' · ' + errWord(r.err) : ''}</span></div></li>`).join('')
         : '<li><span class="note">لا توجد جلسات بعد.</span></li>';
     } catch (e) { const ul = $('#u-sess'); if (ul) ul.innerHTML = `<li><span class="note">${esc(authErr(e))}</span></li>`; }
   }
