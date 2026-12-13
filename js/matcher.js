@@ -559,7 +559,7 @@
             return Object.assign(rest || out({}), { released: pos0, changed: changed.concat(rest ? rest.changed : []) });
           }
           if (j0.i === pos0 && j0.heard) this.heard[pos0] = j0.heard;
-          return out({ error: pos0, heard: this.heard[pos0], again: true, quiet: quietErr === pos0 });
+          return out({ error: pos0, heard: this.heard[pos0], again: true, quiet: quietErr === pos0, why: j0.i === pos0 ? j0.why : undefined });
         }
         if (interim && !js.slice(1).some((j) => j.st === 'ok')) return null;
       } else {
@@ -585,7 +585,8 @@
         if (interim && opts && opts.twice && this.seenErr !== j.i) { this.seenErr = j.i; break; }
         this._errAt(j.i, j.heard, changed);
         if (interim) this.lastInterimErr = j.i;
-        return out({ error: j.i, heard: this.heard[j.i] });
+        // why: سبب الخطأ إن عرفه المحرّك (مثل {vowel: {heard, want}}: حركة مختلفة)
+        return out({ error: j.i, heard: this.heard[j.i], why: j.why });
       }
       this.trail = [];
       return interim && !changed.length ? null : out({});

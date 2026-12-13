@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 24; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 25; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -26,7 +26,7 @@
     get(k, d) { try { const v = localStorage.getItem('tasmee:' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem('tasmee:' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
   };
-  const DEF = { strict: 'mid', strictBook: 'mid', font: 28, reciter: 'ar.alafasy', lang: 'ar-SA', goal: 150, hidden: false, theme: 'auto', engine: 'auto', server: '', onErr: 'stop', errAlert: 'both' };
+  const DEF = { strict: 'mid', strictBook: 'mid', font: 28, reciter: 'ar.alafasy', lang: 'ar-SA', goal: 150, hidden: false, theme: 'auto', engine: 'auto', server: '', onErr: 'stop', errAlert: 'both', harakat: 'off' };
   const STORED = store.get('settings', {});
   const S = Object.assign({}, DEF, STORED);
   // من كان على «ترتيل · الجهاز» افتراضياً (دون أن يختاره بنفسه) ينتقل إلى «تلقائي»
@@ -467,8 +467,8 @@
   const secs = (ms, d) => AR((ms / 1000).toFixed(d)).replace('.', '٫'); // ثوانٍ بفاصلة عربية
   /* ---------- التبديل بين المحرّكات: «المعلّم» و«تلاوة» (وتعرّف المتصفح) ---------- */
   const ENG_INFO = {
-    ctc: { t: '«المعلّم»', d: 'يسمع الأصوات ويقارنها بالآية حرفاً حرفاً، ويصحّح بعد كل وقفة قصيرة. نحو ٣٣ م.ب.' },
-    tilawa: { t: '«تلاوة»', d: 'جديد: يتابعك كلمةً كلمة أثناء القراءة دون أن ينتظر وقفتك، وينبّهك إلى الكلمة الخاطئة أو الناقصة أو المقطع المتجاوَز. نحو ٣٤ م.ب.' },
+    ctc: { t: '«المعلّم»', d: 'يسمع الأصوات ويقارنها بالآية حرفاً حرفاً، ويصحّح بعد كل وقفة قصيرة، ويتتبّع الحركات إن شغّلتها من الإعدادات. نحو ٣٣ م.ب.' },
+    tilawa: { t: '«تلاوة»', d: 'جديد: يتابعك كلمةً كلمة أثناء القراءة دون أن ينتظر وقفتك، وينبّهك إلى الكلمة الخاطئة أو الناقصة أو المقطع المتجاوَز. لا يتتبّع الحركات. نحو ٣٤ م.ب.' },
     browser: { t: 'تعرّف المتصفح', d: 'فوري ولا يحتاج تحميلاً، لكنه يحتاج الإنترنت وغير مدرَّب على التلاوة.' },
   };
   /** حالة المحرّك على الجهاز: جاهز / محفوظ / يحتاج تحميلاً */
@@ -783,7 +783,10 @@
       buzz(res.again ? [60, 50, 60] : [90, 60, 90]);
       if (S.errAlert !== 'vib') beep();
       const heard = res.heard ? ` · سمعتُ: «${esc(res.heard)}»` : ' · لم أسمعها';
-      heardBar(res.late
+      const vw = res.why && res.why.vowel;
+      heardBar(vw
+        ? `<b>✗ ${res.again ? 'ما زالت الحركة خطأً' : 'خطأ في الحركة'}</b> · قرأتَ «${esc(vw.heard)}» والصواب «${esc(vw.want)}»<br><small>أعد قراءة الكلمة المظلّلة بحركتها الصحيحة</small>`
+        : res.late
         ? `<b>✗ أخطأت في كلمة سابقة</b>${heard}<br><small>عُد إلى الكلمة المظلّلة وأعد القراءة منها</small>`
         : res.again
         ? `<b>✗ ما زلت عند الكلمة المظلّلة</b>${heard}<br><small>أعد قراءتها صحيحةً لتتابع، أو اضغط زر التلقين</small>`
@@ -814,7 +817,7 @@
     stopAudio();
     const L = makeListener(R.kind, {
       lang: R.lang, onFinal, onPartial, onError: micError,
-      context: () => ({ words: R.words, ayahs: R.kind === 'quran' ? R.ayahs : [], surah: R.kind === 'quran' ? +R.ref : 0, sess: R.sess, pos: R.sess.pos, strict: effStrict(R.kind), stop: R.sess.stop }),
+      context: () => ({ words: R.words, ayahs: R.kind === 'quran' ? R.ayahs : [], surah: R.kind === 'quran' ? +R.ref : 0, sess: R.sess, pos: R.sess.pos, strict: effStrict(R.kind), stop: R.sess.stop, harakat: R.kind === 'quran' && S.harakat === 'on' }),
       // «تلاوة»: كلمة زائدة ليست في الآية (لا تُخطّئ كلمة من النص، ننبّه إليها فقط)
       onNote: (n) => {
         if (R.listener !== L || !R.sess) return;
@@ -843,6 +846,10 @@
     }
     R.listener = L;
     R.leng = engineFor(R.kind);
+    if (R.leng === 'tilawa' && R.kind === 'quran' && S.harakat === 'on' && !R.harakatWarned) {
+      R.harakatWarned = true;
+      toast('«تلاوة» لا يتتبّع الحركات؛ لتتبّعها بدّل إلى «المعلّم» من زر «المحرّك»', 5000);
+    }
     L.start();
     if (!R.t0) R.t0 = Date.now();
     try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then((w) => { R.wake = w; }, () => {}); } catch (e) { /* ignore */ }
@@ -1689,6 +1696,7 @@
     const opt = (list, cur) => list.map(([v, l]) => `<option value="${v}"${cur === v ? ' selected' : ''}>${l}</option>`).join('');
     openSheet(`<h3>الإعدادات</h3><div class="set">${accountBlock()}
       <div class="field"><span>دقّة تصحيح القرآن <small>· المتساهلة تتجاوز عن أخطاء التعرّف الصوتي، والصارمة تدقّق أكثر${S.strictChosen ? '' : ' · تُضبط تلقائياً حسب المحرّك'}</small></span>${seg('strict', [['low', 'متساهلة'], ['mid', 'متوسطة'], ['high', 'صارمة']])}</div>
+      <div class="field"><span>تتبّع الحركات (تجريبي) <small>· مع «المعلّم» فقط: ينبّهك إن سمع حركة مختلفة بوضوح (فتحة مكان ضمة…) داخل الكلمة، أو في آخرها حين تصلها بما بعدها؛ ولا يحاسبك على آخر الكلمة عند الوقف. «تلاوة» لا يتتبّع الحركات${S.harakat === 'on' && engineFor('quran') === 'tilawa' ? ' — <b>محرّكك الآن «تلاوة»، فبدّل إلى «المعلّم» لتعمل</b>' : ''}</small></span>${seg('harakat', [['off', 'لا'], ['on', 'نعم']])}</div>
       <div class="field"><span>دقّة تصحيح الكتب <small>· المتساهلة تقبل اختلاف حرفين في الكلمة الطويلة، والمتوسطة حرفاً واحداً في الكلمة من أربعة أحرف فأكثر، والصارمة لا تقبل اختلاف حرف إلا في الكلمات الطويلة جداً</small></span>${seg('strictBook', [['low', 'متساهلة'], ['mid', 'متوسطة'], ['high', 'صارمة']])}</div>
       <div class="field"><span>عند الخطأ <small>· «توقّف» ينبّهك فور الخطأ ولا يتقدّم حتى تعيد الكلمة صحيحة، كما يفعل المعلّم. «تابع» يسجّل الخطأ ويكمل معك</small></span>${seg('onErr', [['stop', 'توقّف حتى أصحّح'], ['go', 'تابع وسجّل الخطأ']])}</div>
       <div class="field"><span>تنبيه الخطأ</span>${seg('errAlert', [['both', 'صوت واهتزاز'], ['vib', 'اهتزاز فقط']])}</div>
@@ -1716,6 +1724,10 @@
       saveSettings();
       if (sg.dataset.k === 'engine') { S.engineChosen = true; store.set('settings', S); if (R.listener) stopListening(); freeOtherEngine(); renderEngPanel(); renderEngPill(); }
       if (sg.dataset.k === 'strict') { S.strictChosen = true; store.set('settings', S); }
+      if (sg.dataset.k === 'harakat' && S.harakat === 'on') {
+        R.harakatWarned = false;
+        if (engOn('ctc') && ctcSupported() && engineFor('quran') !== 'ctc') toast('تتبّع الحركات يعمل مع «المعلّم» فقط. بدّل إليه من «محرّك التعرّف» أدناه أو من زر «المحرّك»', 5000);
+      }
     }));
     renderEngPanel();
     renderOffPanel();
@@ -1761,7 +1773,7 @@
       const T = TLE();
       if (!T) { box.innerHTML = '<p class="note">«تلاوة» غير متاح في هذه النسخة. حدّث التطبيق من زر التحديث أدناه.</p>'; return; }
       box.innerHTML = `<p class="note">«تلاوة» (Tilawa v2) نموذج مفتوح متدفّق يتابعك <b>كلمةً كلمة أثناء القراءة</b>: لا ينتظر وقفتك، ويحكم بنفسه على الكلمة الخاطئة أو الناقصة أو الزائدة أو المقطع المتجاوَز، فينبّهك حين تبدأ الكلمة التالية. يعمل داخل جهازك دون إنترنت بعد تحميله مرة واحدة (نحو ${AR(Math.round(T.bytes() / 1048576) + 8)} م.ب مع مرجع المصحف).</p>
-        <p class="note">تجريبي: لا يحكم على التجويد والحركات، بل على الكلمات. والكلمة التي لم يتأكد منها تُعلَّم «لم تُتحقَّق» لا «خطأ». البحث بالتلاوة يستخدم محرّكاً آخر.</p>
+        <p class="note">تجريبي: لا يحكم على التجويد والحركات، بل على الكلمات (لتتبّع الحركات استعمل «المعلّم» مع «تتبّع الحركات»). والكلمة التي لم يتأكد منها تُعلَّم «لم تُتحقَّق» لا «خطأ». البحث بالتلاوة يستخدم محرّكاً آخر.</p>
         <p class="note" id="eng-st">${esc(T.ready ? `جاهز على جهازك · النموذج ${T.info && T.info.tier === 'full' ? 'الكامل' : 'الخفيف'}` : T.loading ? 'جارٍ التحميل…' : 'لم يُحمَّل بعد.')}</p>
         ${T.ready ? '' : '<button class="btn ghost sm" id="eng-load" type="button">حمّل «تلاوة» الآن</button>'}
         ${T.log.length || T.maxLag ? `<details class="ctc-log"><summary>تشخيص: سرعة «تلاوة» وآخر الأخطاء</summary>
@@ -2452,6 +2464,7 @@
       needsConsent: () => needsConsent('quran'),
       askModelDownload: (go2) => askModelDownload(go2, 'quran'),
       effStrict: () => effStrict('quran'),
+      harakat: () => S.harakat === 'on',
       saveQuiz,
     });
     if (window.Guide) Guide.maybeTour();

@@ -304,4 +304,67 @@ t('الأداء: سورة البقرة كاملة في البحث عن موضع 
   void words; void ayahs;
 });
 
+// الحركات: نص مصحف المدينة كما في التطبيق (data/quran-hafs.txt)
+const HAFS = (() => {
+  const TXT = fs.readFileSync(path.join(__dirname, '../data/quran-hafs.txt'), 'utf8').split('\n');
+  const COUNT = [], AY = [];
+  for (const l of TXT) { if (!l) continue; if (l.startsWith('#S|')) { const p = l.split('|'); COUNT[+p[1]] = +p[4]; continue; } if (l[0] !== '#') AY.push(l.split('|')); }
+  return (n) => {
+    let s0 = 0; for (let i = 1; i < n; i++) s0 += COUNT[i];
+    const words = [], ayahs = [];
+    for (let k = 1; k <= COUNT[n]; k++) { const p = AY[s0 + k - 1]; ayahs.push({ start: words.length, k, g: s0 + k }); words.push(...M.tokenizePair(p[2], p[3])); }
+    return { words, ayahs, pos: 0, strict: 'mid' };
+  };
+})();
+// ما «يسمعه» النموذج: حروف المرجع وحركاتها من المصحف، مع تغيير حركة حرف (mut) وثقة النموذج فيها
+function voiced(win, mut, upto) {
+  let ph = ''; const pr = [];
+  for (let j = 0; j < (upto == null ? win.W.length : upto); j++) {
+    const m = mut && mut[j];
+    const v = m ? m.v : win.V[j] || '';
+    ph += win.W[j] + v; pr.push(0.95);
+    if (v) pr.push(m ? m.p : 0.95);
+  }
+  return P.groups(ph, pr);
+}
+
+t('الحركات: حركة كل حرف من رسم مصحف المدينة (الفاتحة ٧)', () => {
+  const c = HAFS(1), a = c.ayahs[6];
+  const win = ref.window(c, a.start, c.words.length);
+  assert.strictEqual(win.W.slice(0, 13).map((w, j) => w + (win.V[j] || '·')).join(' '), 'صِ رَ ا· طَ لَ ذِ ۦ· نَ ءَ ن· عَ م· تَ');
+});
+
+t('الحركات: «أنعمتُ» بدل «أنعمتَ» وصلاً ← خطأ في الحركة؛ ولا خطأ وقفاً، ولا دون الخيار، ولا إن لم يتأكد النموذج', () => {
+  const c = HAFS(1), a = c.ayahs[6];
+  const win = ref.window(c, a.start, c.words.length);
+  const t = win.W.findIndex((w, j) => w === 'ت' && win.wi[j] === a.start + 2);
+  const J = (gsx, harakat) => P.judge(ref, gsx, { ...c, pos: a.start, harakat, stop: true, final: true });
+  const anamt = a.start + 2;
+  const right = J(voiced(win), true);
+  assert.ok(right.judged.every((j) => j.st === 'ok'), sts(right));
+  const wrong = J(voiced(win, { [t]: { v: 'ُ', p: 0.95 } }), true);
+  const e = wrong.judged.find((j) => j.i === anamt);
+  assert.strictEqual(e.st, 'err');
+  assert.deepStrictEqual(e.why, { vowel: { heard: 'تُ', want: 'تَ' } });
+  assert.strictEqual(wrong.judged.filter((j) => j.st === 'err').length, 1);
+  assert.strictEqual(st(J(voiced(win, { [t]: { v: 'ُ', p: 0.95 } }), false), anamt), 'ok');
+  assert.strictEqual(st(J(voiced(win, { [t]: { v: 'ُ', p: 0.7 } }), true), anamt), 'ok');
+  const stopAt = win.wi.findIndex((g) => g === a.start + 3);
+  assert.strictEqual(st(J(voiced(win, { [t]: { v: 'ُ', p: 0.95 } }, stopAt), true), anamt), 'ok');
+  // حركة داخل الكلمة: «صَراط» بدل «صِراط»
+  const inner = J(voiced(win, { 0: { v: 'َ', p: 0.95 } }), true);
+  assert.strictEqual(st(inner, a.start), 'err');
+});
+
+t('الحركات: وضع التوقف ينبّه بسببها («خطأ في الحركة»)', () => {
+  const c = HAFS(1), a = c.ayahs[6];
+  const win = ref.window(c, a.start, c.words.length);
+  const s = new M.Session(c.words, { strictness: 'mid', uthmani: true, stop: true });
+  s.setPos(a.start);
+  const r = P.judge(ref, voiced(win, { 0: { v: 'َ', p: 0.95 } }), { ...c, pos: a.start, harakat: true, stop: true, final: true });
+  const res = s.apply(r);
+  assert.strictEqual(res.error, a.start);
+  assert.deepStrictEqual(res.why, { vowel: { heard: 'صَ', want: 'صِ' } });
+});
+
 console.log(`\n${pass} passed`);
