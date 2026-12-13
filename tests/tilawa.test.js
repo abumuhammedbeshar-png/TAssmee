@@ -453,10 +453,70 @@ async function endTests() {
     assert.strictEqual(x.S.pos, k); assert.ok(x.S.waiting);
     let t = 2000;
     for (const [a, w] of [[3, 1], [3, 2], [3, 3], [3, 4], [4, 1], [4, 2], [4, 3], [4, 4], [4, 5]]) { t += 300; x.L.message({ type: 'events', events: [pos(112, a, w, null, t)], ms: t }); }
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepStrictEqual(calls, ['start:2'], 'وقف عند الخطأ: جلسة جديدة من آيته');
+    // القارئ لم يعد إلى الخطأ وتابع إلى آخر السورة
+    t = 0;
+    for (const [a, w] of [[2, 1], [2, 2], [3, 1], [3, 2], [3, 3], [3, 4], [4, 1], [4, 2], [4, 3], [4, 4], [4, 5]]) { if (a === 2 && w === 1) continue; t += 300; x.L.message({ type: 'events', events: [pos(112, a, w, W(112, 2, 2), t)], ms: t }); }
     x.L.message({ type: 'events', events: [], ms: t + 1300 });
     await new Promise((r) => setTimeout(r, 20));
-    assert.deepStrictEqual(calls, ['end:1', 'start:2']);
+    assert.deepStrictEqual(calls, ['start:2', 'end:7', 'start:2']);
     assert.ok(!x.st.stopped); assert.strictEqual(x.L.sid, 7); assert.ok(x.S.waiting);
+  });
+  await atest('وضع التوقف: بعد كل توقف جلسة جديدة، فلا تتسلسل أخطاء «لم أسمعها» على الكلمات التالية', async () => {
+    calls.length = 0;
+    const x = mkL(true);
+    const k = x.g(1, 3);
+    // يقرأ ١:١ و١:٢، ثم «تلاوة» يؤكد خطأً في ١:٣
+    x.L.message({ type: 'events', events: [pos(112, 1, 1, null, 300), pos(112, 1, 2, null, 600), pos(112, 1, 3, null, 900), pos(112, 1, 4, null, 1200), chk('e', 'confirmed', 'wrong_word', 112, 1, 3, 'هAء', false, 1200)], ms: 1200 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(x.S.pos, k); assert.ok(x.S.waiting);
+    assert.deepStrictEqual(calls, ['start:1']);
+    // أحداث الجلسة القديمة بعد التوقف (كانت تعدّ ما بعدها ناقصاً) لا تصل: المستمع على الجلسة الجديدة
+    assert.strictEqual(x.L.sid, 7);
+    // الجلسة الجديدة: يعيد من أول الآية، ويتابع كلمةً كلمة
+    let t = 0;
+    for (const [a, w] of [[1, 1], [1, 2], [1, 3], [1, 4], [2, 1], [2, 2], [3, 1]]) { t += 400; x.L.message({ type: 'events', events: [pos(112, a, w, W(112, 1, 1), t)], ms: t }); }
+    x.L.message({ type: 'events', events: [], ms: t + 1100 });
+    assert.ok(!x.S.waiting);
+    assert.deepStrictEqual([...x.S.fixed], [k]);
+    assert.strictEqual(x.S.state.filter((s) => s === 'err').length, 1, x.S.state.join(','));
+    assert.ok(x.S.pos > k + 2);
+    assert.ok(TL.Engine.trace.some((e) => e.e === 'reopen' && e.why === 'stop'));
+  });
+  await atest('وضع التوقف: يعيد الكلمة وحدها (من وسط الآية)، و«تلاوة» يلتقطها متأخراً بعد كلمتين', async () => {
+    calls.length = 0;
+    const x = mkL(true);
+    const k = x.g(1, 3);
+    x.L.message({ type: 'events', events: [pos(112, 1, 1, null, 300), pos(112, 1, 2, null, 600), pos(112, 1, 3, null, 900), pos(112, 1, 4, null, 1200), chk('e', 'confirmed', 'wrong_word', 112, 1, 3, 'هAء', false, 1200)], ms: 1200 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(x.S.waiting); assert.strictEqual(x.L.sid, 7);
+    // الجلسة الجديدة: «تلاوة» يقفل أول مرة عند ٢:١ ونافذته تبدأ من ١:٣ (الكلمة المعادة)
+    let t = 400;
+    x.L.message({ type: 'events', events: [{ type: 'position', state: 'acquiring', observed: [], timeMs: t }], ms: t });
+    for (const [a, w] of [[2, 1], [2, 2], [3, 1], [3, 2]]) { t += 400; x.L.message({ type: 'events', events: [pos(112, a, w, W(112, 1, 3), t)], ms: t }); }
+    x.L.message({ type: 'events', events: [], ms: t + 1100 });
+    assert.ok(!x.S.waiting, 'صُحّحت');
+    assert.deepStrictEqual([...x.S.fixed], [k]);
+    assert.strictEqual(x.S.state.filter((s) => s === 'err').length, 1, x.S.state.join(','));
+    assert.deepStrictEqual(calls, ['start:1'], 'لا إعادة أخرى');
+  });
+  await atest('الصوت أثناء بدء الجلسة الجديدة لا يضيع: يُرسل إليها بعد بدئها', async () => {
+    calls.length = 0;
+    const x = mkL(true);
+    const sent = [];
+    const oa = E.audio, os = E.start;
+    let go;
+    E.audio = (sid, pcm) => sent.push(sid + ':' + pcm[0]);
+    E.start = (p) => new Promise((r) => { calls.push('start:' + p.fromAyah); go = () => r(9); });
+    x.L.pcm(new Float32Array([1]));
+    const rs = x.L.restart('stop');
+    x.L.pcm(new Float32Array([2])); x.L.pcm(new Float32Array([3]));
+    await new Promise((r) => setTimeout(r, 5));
+    go(); await rs;
+    x.L.pcm(new Float32Array([4]));
+    assert.deepStrictEqual(sent, ['1:1', '9:2', '9:3', '9:4']);
+    E.audio = oa; E.start = os;
   });
   Object.assign(E, real);
 }

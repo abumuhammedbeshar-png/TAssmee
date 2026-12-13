@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 27; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 28; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -1786,12 +1786,15 @@
         <p class="note">تجريبي: لا يحكم على التجويد والحركات، بل على الكلمات (لتتبّع الحركات استعمل «المعلّم» مع «تتبّع الحركات»). والكلمة التي لم يتأكد منها تُعلَّم «لم تُتحقَّق» لا «خطأ». البحث بالتلاوة يستخدم محرّكاً آخر.</p>
         <p class="note" id="eng-st">${esc(T.ready ? `جاهز على جهازك · النموذج ${T.info && T.info.tier === 'full' ? 'الكامل' : 'الخفيف'}` : T.loading ? 'جارٍ التحميل…' : 'لم يُحمَّل بعد.')}</p>
         ${T.ready ? '' : '<button class="btn ghost sm" id="eng-load" type="button">حمّل «تلاوة» الآن</button>'}
+        ${T.trace.length ? '<button class="btn ghost sm" id="tl-share" type="button">شارك سجلّ «تلاوة» مع المطوّر</button>' : ''}
         ${T.log.length || T.maxLag ? `<details class="ctc-log"><summary>تشخيص: سرعة «تلاوة» وآخر الأخطاء</summary>
           <div class="note">تأخّر المعالجة عن صوتك الآن: ${secs(T.lag, 1)} ث · أقصاه في آخر جلسة: ${secs(T.maxLag, 1)} ث${T.maxLag > 1500 ? ' (جهازك أبطأ من القراءة، فيتأخر التنبيه)' : ''}</div>
           ${T.log.map((x) => `<div class="note" dir="rtl" style="border-top:1px solid var(--line,#ddd);padding-top:.4em">
             <div><b>${esc(x.w)}</b> · ${({ wrong_word: 'كلمة خاطئة', omitted_word: 'كلمة ناقصة', skipped_passage: 'مقطع متجاوَز' })[x.cls] || esc(x.cls)}${x.heard ? ` · سُمع: «${esc(x.heard)}»` : ''}</div>
             <div><small>من بلوغ الكلمة إلى الاشتباه: ${x.susp == null ? '—' : secs(x.susp, 2) + ' ث'} · إلى التأكيد: ${x.conf == null ? '—' : secs(x.conf, 2) + ' ث'} · إلى التنبيه: ${x.sent == null ? '—' : secs(x.sent, 2) + ' ث'} · تأخّر الجهاز: ${secs(x.lag, 1)} ث</small></div></div>`).join('')}</details>` : ''}
         ${swap}${books}<p class="note tl-credit">المصدر: Tilawa (tilawa.dev) · الشيفرة MIT · النموذج CC BY 4.0.</p>`;
+      const sh = $('#tl-share');
+      if (sh) sh.onclick = () => shareTlTrace();
       const lb = $('#eng-load');
       if (lb && !T.loading) {
         Promise.all([T.stored(), T.offline()]).then(([k, off]) => {
@@ -1956,6 +1959,23 @@
     store.set('offQuietTried', BUILD);
     prepareOffline(null).then(() => { toast('«المعلّم» جاهز الآن للعمل دون إنترنت', 3500); renderOffNote(); }).catch(() => {});
   }
+  /** ملف بآخر أحداث «تلاوة» وقرارات التطبيق، يُرسل إلى المطوّر ليرى ما حدث بالضبط (لا صوت فيه ولا بيانات شخصية) */
+  async function shareTlTrace() {
+    const T = TLE();
+    const data = JSON.stringify({ build: BUILD, at: new Date().toISOString(), ua: navigator.userAgent, engine: T.info, settings: { onErr: S.onErr, hidden: !!S.hidden }, lag: T.maxLag, log: T.log, trace: T.trace });
+    // نصّ عادي (.txt): أندرويد يسمح بمشاركته عبر واتساب وتيليجرام، بخلاف ملفات JSON
+    const name = `tilawa-log-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt`;
+    const file = new File([data], name, { type: 'text/plain' });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'سجلّ «تلاوة»' }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast('حُفظ ملف السجلّ في التنزيلات: أرسله إلى المطوّر', 4000);
+  }
+
   /** من استعمل «تلاوة»: نحفظ بهدوء محرّك التشغيل ومكتبته كي يعمل دون إنترنت */
   function finishTlQuietly() {
     const T = TLE();

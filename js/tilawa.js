@@ -237,6 +237,10 @@
   const Engine = {
     worker: null, ready: false, loading: null, info: null, fast: true,
     lag: 0, maxLag: 0, log: [], // للتشخيص: تأخّر المعالجة عن الصوت (م.ث)، وآخر الأخطاء وأوقاتها
+    // سجلّ مختصر لآخر أحداث «تلاوة» وقرارات التطبيق (لا صوت فيه)، يبقى بعد إغلاق التطبيق ويُشارك مع المطوّر من الإعدادات
+    trace: (() => { try { return JSON.parse(root.localStorage.getItem('tasmee:tltrace')) || []; } catch (e) { return []; } })(),
+    note(x) { x.t = Date.now(); this.trace.push(x); if (this.trace.length > 600) this.trace.splice(0, this.trace.length - 600); },
+    saveTrace() { try { root.localStorage.setItem('tasmee:tltrace', JSON.stringify(this.trace)); } catch (e) { /* ignore */ } },
     listeners: new Set(), handlers: new Map(), waits: new Map(), seq: 0,
     assets() { return String(cfg().assets || ASSETS).replace(/\/?$/, '/'); },
     tier() { const t = cfg().tier; return t === 'full' ? 'full' : 'lite'; },
@@ -401,12 +405,14 @@
           const map = makeMap(ctx);
           if (!ctx.surah || !ctx.ayahs || !ctx.ayahs.length) throw err('engine-run', 'no passage');
           this.adapter = new Adapter(map);
-          this.slow = false; Engine.maxLag = 0;
+          this.slow = false; Engine.maxLag = 0; this.waitKey = '';
           this.sess0 = ctx.sess || null;
           const from = map.ayahAt(ctx.pos | 0);
           this.sid = await Engine.start({ surah: +ctx.surah, fromAyah: from, toAyah: Math.max(from, map.lastAyah) }, (m) => this.message(m));
+          Engine.note({ e: 'start', surah: +ctx.surah, from, P: ctx.pos, stop: !!ctx.stop, sid: this.sid });
           if (!this.active) { Engine.drop(this.sid); return; }
-          this.tap = makeTap((pcm) => { if (this.active && this.sid) Engine.audio(this.sid, pcm); });
+          this.pend = [];
+          this.tap = makeTap((pcm) => this.pcm(pcm));
           try { await this.tap.start(this.ac); } catch (e) {
             // بعض المتصفحات ترفض ربط الميكروفون بسياق 16 ك.هرتز؛ نعيد بالمعدّل الافتراضي
             if (e && (e.name === 'NotAllowedError' || e.name === 'NotFoundError')) throw e;
@@ -449,8 +455,18 @@
       if (!this.adapter) return;
       const ctx = this.context() || {};
       if (this.sess0 && ctx.sess && ctx.sess !== this.sess0) return; // فُتح نص آخر في الأثناء
+      for (const ev of events || []) {
+        if (ev.type === 'position') {
+          const o = ev.observed && ev.observed[0];
+          const w = o ? [o.word, o.span && o.span.start] : null;
+          const key = ev.state + JSON.stringify(w);
+          if (key !== this.lastPos) { this.lastPos = key; Engine.note({ e: 'pos', s: ev.state, w, ms: ev.timeMs, sid: this.sid }); } // لا نكرّر الموضع نفسه
+        }
+        else if (ev.type === 'checker') Engine.note({ e: 'chk', id: ev.id, s: ev.state, c: ev.errorClass, at: ev.location, o: ev.observed, due: ev.due || undefined, cf: ev.confidence, ms: ev.timeMs, sid: this.sid });
+      }
       this.adapter.feed(events);
       const res = this.adapter.batch({ pos: ctx.pos, stop: ctx.stop, final, settle });
+      if (res.judged.length || res.late.length || res.revoke.length) Engine.note({ e: 'out', P: ctx.pos, head: this.adapter.head, j: res.judged.map((j) => j.i + (j.st === 'ok' ? '' : ':' + j.st)).join(' '), late: res.late.map((x) => x.i), rv: res.revoke.map((x) => x.i), fin: final || undefined, set: settle || undefined });
       const W = ctx.words || [];
       const said = (list) => list.map((i) => (W[i] && (W[i].disp || W[i])) || '').join(' ');
       for (const x of res.revoke) this.onFinal({ judged: [], revoke: x, text: '', preview: [] });
@@ -475,6 +491,56 @@
       }
       for (const n of res.notes) { try { this.onNote(n); } catch (e) { /* ignore */ } }
       if (!final && this.active) this.onPartial({ judged: [], preview: res.preview, text: '' });
+      if (!final) this.afterStop(ctx);
+    }
+    /**
+     * وضع «التوقف»: كلما وقف التطبيق عند خطأ (جديد أو مكرّر) نبدأ جلسة «تلاوة» جديدة من آية الكلمة.
+     * «تلاوة» مصمَّم ليتابع قراءة متصلة، فإذا عاد القارئ ليعيد الكلمة اختلط عليه ما سمعه قبلها وبعدها،
+     * فصار يعدّ الكلمة التالية «ناقصة» وهكذا كلمةً بعد كلمة. الجلسة الجديدة تسمع الإعادة كأنها بداية قراءة.
+     */
+    afterStop(ctx) {
+      const S = ctx && ctx.sess;
+      if (!S || !S.stop || !this.active || this.ending) return;
+      const key = S.waiting ? S.pos + ':' + (S.tries.get(S.pos) || 0) + ':' + S.state[S.pos] : '';
+      if (key === (this.waitKey || '')) return;
+      this.waitKey = key;
+      if (key) this.restart('stop');
+    }
+    async restart(why) {
+      if (!this.active || this.ending || !this.sid) return;
+      this.ending = true;
+      clearTimeout(this.settleT);
+      const old = this.sid;
+      this.sid = 0;
+      this.pend = [];
+      Engine.drop(old);
+      try { await this.reopen(why); } finally { this.ending = false; }
+    }
+    pcm(pcm) {
+      if (!this.active) return;
+      if (this.sid) Engine.audio(this.sid, pcm);
+      // بين جلستين (إعادة بعد توقف أو بعد آخر النص): نحفظ الصوت (حتى ~٥ ث) ثم نرسله للجلسة الجديدة فلا يضيع أول ما يُعاد
+      else if (this.ending) { (this.pend = this.pend || []).push(pcm); if (this.pend.length > 60) this.pend.shift(); }
+    }
+    /** جلسة «تلاوة» جديدة من آية الموضع الحالي، ومعها ما سُجّل من صوت في الأثناء */
+    async reopen(why) {
+      try {
+        const ctx = this.context() || {};
+        if ((ctx.pos | 0) >= (ctx.words || []).length) return;
+        const map = makeMap(ctx);
+        this.adapter = new Adapter(map);
+        const from = map.ayahAt(ctx.pos | 0);
+        const id = await Engine.start({ surah: +ctx.surah, fromAyah: from, toAyah: Math.max(from, map.lastAyah) }, (m) => this.message(m));
+        Engine.note({ e: 'reopen', why, P: ctx.pos, from, sid: id });
+        Engine.saveTrace();
+        if (!this.active) { Engine.drop(id); return; }
+        this.sid = id;
+        const pend = this.pend || [];
+        this.pend = [];
+        for (const pcm of pend) Engine.audio(id, pcm);
+      } catch (e) {
+        if (this.active) this.onError('engine-run', e && e.message);
+      }
     }
     /**
      * آخر النص: «تلاوة» لا يحكم على الكلمة الأخيرة حتى تنتهي الجلسة (لا كلمة بعدها)، فإذا وقف القارئ عندها
@@ -495,25 +561,16 @@
       clearTimeout(this.settleT);
       const sid = this.sid;
       this.sid = 0;
+      this.pend = [];
       let events = [];
       try { events = await Engine.end(sid); } catch (e) { /* ignore */ }
       Engine.drop(sid);
+      Engine.note({ e: 'autoEnd', sid, n: events.length });
       this.handle(events, true);
       // اكتمل النص: يوقف التطبيق الاستماع ويعرض النتيجة (stop)
       if (!this.active) { this.ending = false; return; }
       // لم يكتمل (خطأ ينتظر التصحيح، أو وقف قبل آخره): جلسة جديدة من موضعه، والميكروفون مفتوح كما هو
-      try {
-        const ctx = this.context() || {};
-        if ((ctx.pos | 0) < (ctx.words || []).length) {
-          const map = makeMap(ctx);
-          this.adapter = new Adapter(map);
-          const from = map.ayahAt(ctx.pos | 0);
-          const id = await Engine.start({ surah: +ctx.surah, fromAyah: from, toAyah: Math.max(from, map.lastAyah) }, (m) => this.message(m));
-          if (this.active) this.sid = id; else Engine.drop(id);
-        }
-      } catch (e) {
-        if (this.active) this.onError('engine-run', e && e.message);
-      } finally { this.ending = false; }
+      try { await this.reopen('end'); } finally { this.ending = false; }
     }
     close() {
       if (this.tap) { try { this.tap.stop(); } catch (e) { /* ignore */ } }
@@ -530,7 +587,7 @@
       if (!sid) return Promise.resolve();
       this.sid = 0;
       // ننهي الجلسة: يُحسم كل خطأ مفتوح وتُعتمد الكلمة الأخيرة
-      return Engine.end(sid).then((events) => { this.handle(events, true); }).catch(() => {}).finally(() => Engine.drop(sid));
+      return Engine.end(sid).then((events) => { this.handle(events, true); }).catch(() => {}).finally(() => { Engine.drop(sid); Engine.note({ e: 'stop', sid }); Engine.saveTrace(); });
     }
   }
 
