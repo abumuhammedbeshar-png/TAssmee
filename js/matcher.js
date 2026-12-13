@@ -600,6 +600,7 @@
      */
     apply(res) {
       if (res && res.late) return this.late(res.late.i, res.late.heard) || { changed: [], jumped: false, corrected: [] };
+      if (res && res.revoke) return this.revoke(res.revoke.i, res.revoke.st) || { changed: [], jumped: false, corrected: [] };
       if (this.stop) return this._applyStop(res, false) || { changed: [], jumped: false };
       const changed = [];
       const lim = this.pos;
@@ -617,6 +618,19 @@
       if (res && res.pos != null) this.pos = Math.max(0, Math.min(this.N, res.pos | 0));
       this.trail = [];
       return { changed, jumped: !!(res && res.jumped) };
+    }
+
+    /**
+     * تنبيه سحبه المحرّك (تبيّن أن الكلمة قُرئت صحيحة، أو لم يكن الحكم واضحاً): تعود الكلمة صحيحة (أو «لم تُتحقَّق»)
+     * دون أن تُحسب خطأً، وإن كان القارئ ينتظر عندها في وضع «التوقف» يتابع.
+     */
+    revoke(g, st) {
+      if (!(g >= 0 && g < this.N) || this.state[g] !== 'err' || this.fixed.has(g)) return null;
+      this.state[g] = st === 'skip' ? 'skip' : 'ok';
+      this.heard[g] = '';
+      this.tries.delete(g);
+      if (this.pos === g) { this.pos = g + 1; this.trail = []; }
+      return { changed: [g], jumped: false, corrected: [], revoked: g, withdrawn: true };
     }
 
     /**

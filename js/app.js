@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 25; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 26; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -757,15 +757,24 @@
       if (!AC) return;
       beepCtx = beepCtx || new AC();
       if (beepCtx.state === 'suspended') beepCtx.resume();
-      const t = beepCtx.currentTime, o = beepCtx.createOscillator(), g = beepCtx.createGain();
-      o.type = 'sine';
-      o.frequency.setValueAtTime(620, t);
-      o.frequency.exponentialRampToValueAtTime(330, t + 0.16);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.12, t + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
-      o.connect(g).connect(beepCtx.destination);
-      o.start(t); o.stop(t + 0.22);
+      // نغمتان هابطتان واضحتان (خطأ)، بموجة غنية بالتوافقيات تُسمع جيداً من سمّاعة الجوال، ومضغوطة لتعلو دون تشويش
+      const t = beepCtx.currentTime;
+      const comp = beepCtx.createDynamicsCompressor();
+      comp.threshold.value = -18; comp.knee.value = 6; comp.ratio.value = 6; comp.attack.value = 0.002; comp.release.value = 0.1;
+      const out = beepCtx.createGain();
+      out.gain.value = 1.6;
+      comp.connect(out).connect(beepCtx.destination);
+      [[880, 0], [587, 0.16]].forEach(([f, d]) => {
+        const o = beepCtx.createOscillator(), g = beepCtx.createGain();
+        o.type = 'square';
+        o.frequency.setValueAtTime(f, t + d);
+        g.gain.setValueAtTime(0.0001, t + d);
+        g.gain.exponentialRampToValueAtTime(0.45, t + d + 0.012);
+        g.gain.setValueAtTime(0.45, t + d + 0.1);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.15);
+        o.connect(g).connect(comp);
+        o.start(t + d); o.stop(t + d + 0.17);
+      });
     } catch (e) { /* ignore */ }
   }
   function heardBar(html, cls) {
@@ -780,7 +789,7 @@
     if (res.error != null) {
       // نُبّه إليه أثناء العبارة نفسها: يبقى التنبيه الأول كما هو
       if (res.quiet) { R.log = ''; return; }
-      buzz(res.again ? [60, 50, 60] : [90, 60, 90]);
+      buzz(res.again ? [120, 60, 120] : [160, 80, 160]);
       if (S.errAlert !== 'vib') beep();
       const heard = res.heard ? ` · سمعتُ: «${esc(res.heard)}»` : ' · لم أسمعها';
       const vw = res.why && res.why.vowel;
@@ -797,6 +806,7 @@
     if (res.corrected && res.corrected.length) { buzz(25); heardBar('<b>✓ أحسنت، صحّحتها</b> · تابع القراءة', 'good'); R.log = ''; R.holdBar = Date.now() + 1500; return; }
     if (res.released != null && res.error == null) { heardBar('<b>لم أتبيّن هذه الكلمة من صوتك جيداً</b> · تجاوزتها دون أن أحسبها خطأً، تابع', 'good'); R.log = ''; R.holdBar = Date.now() + 1800; return; }
     if (res.unclear) { heardBar(`<b>لم أتبيّن قراءتك هنا</b><br><small>أعد من الكلمة المؤشَّر عليها بوضوح</small>`); R.log = ''; return; }
+    if (res.withdrawn) { heardBar('<b>✓ قراءتك صحيحة</b> · ألغيتُ التنبيه السابق، تابع', 'good'); R.log = ''; R.holdBar = Date.now() + 1500; return; }
     if (res.revoked != null) { heardBar('تابع القراءة', 'good'); R.log = ''; return; }
     if (said && !R.sess.waiting) { $('#r-heard').classList.remove('bad', 'good'); logHeard(said, true); }
   }
