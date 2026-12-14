@@ -10,12 +10,12 @@ const t = (name, fn) => { try { fn(); pass++; console.log('✓', name); } catch 
 const FX = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/quran-sample.json'), 'utf8')).surahs;
 const mk = (n) => ({ n: +n, name: 'سورة ' + n, ayahs: FX[n].map((a) => ({ k: a.k, g: a.g, text: a.text })) });
 
-t('المقاطع تغطي آيات السورة كلها بالترتيب، من ٣ آيات فأكثر (إلا السور القصيرة)', () => {
+t('الدروس تغطي آيات السورة كلها بالترتيب؛ ونص بلا أرقام صفحات يُقسَّم بنحو خمس صفحات من الكلمات', () => {
   for (const n of Object.keys(FX)) {
     const s = mk(n), sg = Q.segments(s.ayahs);
     assert.deepStrictEqual(sg.flatMap((x) => x.ayahs.map((a) => a.k)), s.ayahs.map((a) => a.k));
-    if (s.ayahs.length >= 6) assert.ok(sg.every((x) => x.ayahs.length >= 3 || x.words >= 30), n + ' ' + sg.map((x) => x.ayahs.length));
-    assert.ok(sg.every((x) => x.ayahs.length <= 12));
+    assert.ok(sg.every((x) => x.ayahs.length === 1 || x.words <= 5 * 128), n + ' ' + sg.map((x) => x.words));
+    assert.ok(sg.every((x) => !x.p0));
   }
 });
 
@@ -57,7 +57,7 @@ t('كل سؤال سليم: إجابة واحدة صحيحة بين بدائل م
 t('البديل لا يصلح مكان الكلمة في سياقها (المتشابهات)', () => {
   const s = mk('55'); // «فبأي آلاء ربكما تكذبان» تتكرر
   for (let seed = 1; seed <= 40; seed++) {
-    const L = Q.buildLesson(s, Q.segments(s.ayahs)[1], { seed });
+    const L = Q.buildLesson(s, Q.segments(s.ayahs)[0], { seed });
     for (const q of L) {
       if (q.type === 'nextAyah') assert.ok(!/^فباي الاء ربكما تكذبان$/.test(M.words(q.prompt).join(' ')), 'repeated ayah as prompt');
       if (q.type === 'next' && q.before.length >= 2 && M.norm(q.before[q.before.length - 1]) === 'ربكما') assert.ok(q.choices.filter((c) => c.n === 'تكذبان').length === 1);
@@ -127,6 +127,29 @@ t('دروس على رسم مصحف المدينة: عرض عثماني ومقا�
   for (const l of H) { if (l.startsWith('#S|')) { const p = l.split('|'); names[+p[1]] = +p[4]; } else if (l && l[0] !== '#') ay.push(l.split('|')); }
   const start = []; for (let n = 1, g = 0; n <= 114; n++) { start[n] = g; g += names[n]; }
   const sur = (n) => ({ n, name: 'س' + n, ayahs: Array.from({ length: names[n] }, (_, i) => ({ k: i + 1, g: start[n] + i + 1, text: ay[start[n] + i][2], plain: ay[start[n] + i][3] })) });
+  // كل درس خمس صفحات من مصحف المدينة (والأخير ما بقي)، متتابعة، والسورة الأقصر درس واحد
+  const surP = (n) => { const x = sur(n); x.ayahs.forEach((a, i) => { a.page = +ay[start[n] + i][0]; }); return x; };
+  const pages = (seg) => new Set(seg.ayahs.map((a) => a.page)).size;
+  const b = Q.segments(surP(2).ayahs);
+  assert.deepStrictEqual(b.map((g) => g.p0), [2, 7, 12, 17, 22, 27, 32, 37, 42, 47]);
+  assert.deepStrictEqual(b.map(pages), [5, 5, 5, 5, 5, 5, 5, 5, 5, 3]);
+  assert.strictEqual(b[0].from, 1); assert.strictEqual(b[9].to, 286);
+  for (const n of [18, 36, 67, 78, 112]) {
+    const sg = Q.segments(surP(n).ayahs);
+    assert.deepStrictEqual(sg.flatMap((x) => x.ayahs.map((a) => a.k)), surP(n).ayahs.map((a) => a.k));
+    assert.ok(sg.every((g, i) => pages(g) === 5 || i === sg.length - 1), n + ' ' + sg.map(pages));
+    if (n >= 67) assert.strictEqual(sg.length, 1, n);
+  }
+  assert.strictEqual(Q.segName(b[0], String), 'الصفحات 2–6');
+  // إتقان الدروس القديمة (بضع آيات) يُضمّ إلى الدرس الجديد ولا يُحسب مرتين
+  const st = { seg: { '2:1-5': { h: [true, true, false], w: 90, at: 5 }, '2:6-10': { h: [true], w: 80, at: 9 }, '2:30-33': { h: [false, false], w: 70, at: 3 }, '3:1-9': { h: [true], w: 90, at: 1 } }, sw: { 2: 6117 } };
+  assert.ok(Q.migrate(st, 2, b));
+  assert.strictEqual(b[0].to, 37); // الصفحات ٢–٦ = الآيات ١–٣٧
+  assert.deepStrictEqual(Object.keys(st.seg).sort(), ['2:1-37', '3:1-9']);
+  assert.deepStrictEqual(st.seg['2:1-37'].h, [true, true, false, true, false, false]);
+  assert.strictEqual(st.seg['2:1-37'].at, 9);
+  assert.strictEqual(st.seg['2:1-37'].w, b[0].words);
+  assert.ok(!Q.migrate(st, 2, b), 'مرة واحدة');
   let total = 0;
   for (const n of [1, 2, 18, 36, 55, 67, 78, 112, 114]) {
     const s = sur(n), segs = Q.segments(s.ayahs);

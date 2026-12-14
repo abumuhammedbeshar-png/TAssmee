@@ -32,22 +32,61 @@
   const ayToks = (a) => (a.plain ? M.tokenizePair(a.text, a.plain) : M.tokenize(a.text));
 
   /* ================= المقاطع ================= */
-  /** تقسيم السورة إلى مقاطع (دروس) من ٣ إلى ١٠ آيات، نحو ٩٠ كلمة لكل مقطع */
+  /** صفحات مصحف المدينة في كل درس */
+  const SEG_PAGES = 5;
+  const PAGE_WORDS = 128; // متوسط كلمات صفحة المصحف (٧٧٤٣٠ كلمة في ٦٠٤ صفحات)، لنص بلا أرقام صفحات
+  /**
+   * تقسيم السورة إلى دروس: كل درس خمس صفحات من مصحف المدينة (والأخير ما بقي)، والسورة الأقصر من ذلك درس واحد.
+   * الصفحة الأولى للسورة تُعدّ وإن بدأت السورة في وسطها. ونص بلا أرقام صفحات: نحو خمس صفحات من الكلمات.
+   */
   function segments(ayahs) {
     const out = [];
-    let cur = [], w = 0;
+    let cur = [], pages = new Set(), w = 0;
+    const paged = ayahs.length > 0 && ayahs.every((a) => a.page > 0);
     for (const a of ayahs) {
       const n = ayToks(a).length;
-      if (cur.length >= 3 && (w + n > 90 || cur.length >= 10)) { out.push(cur); cur = []; w = 0; }
+      const full = paged ? !pages.has(a.page) && pages.size >= SEG_PAGES : cur.length && w + n > SEG_PAGES * PAGE_WORDS;
+      if (full) { out.push(cur); cur = []; pages = new Set(); w = 0; }
       cur.push(a); w += n;
+      if (paged) pages.add(a.page);
     }
-    if (cur.length) {
-      if (out.length && cur.length < 3 && w < 30) out[out.length - 1].push(...cur);
-      else out.push(cur);
-    }
-    return out.map((list, i) => ({ i, from: list[0].k, to: list[list.length - 1].k, ayahs: list, words: list.reduce((a, x) => a + ayToks(x).length, 0) }));
+    if (cur.length) out.push(cur);
+    return out.map((list, i) => ({
+      i, from: list[0].k, to: list[list.length - 1].k, ayahs: list, words: list.reduce((a, x) => a + ayToks(x).length, 0),
+      p0: paged ? list[0].page : 0, p1: paged ? list[list.length - 1].page : 0,
+    }));
   }
   const segKey = (n, seg) => `${n}:${seg.from}-${seg.to}`;
+  /** اسم الدرس: صفحاته (وآياته)، أو آياته لنص بلا صفحات */
+  const segName = (seg, AR) => {
+    const ay = seg.from === seg.to ? `الآية ${AR(seg.from)}` : `الآيات ${AR(seg.from)}–${AR(seg.to)}`;
+    if (!seg.p0) return ay;
+    return (seg.p0 === seg.p1 ? `الصفحة ${AR(seg.p0)}` : `الصفحات ${AR(seg.p0)}–${AR(seg.p1)}`);
+  };
+  /**
+   * إتقان الدروس بتقسيم سابق (دروس من بضع آيات): تُضمّ إجاباتها إلى الدرس الجديد الذي فيه أول آياتها،
+   * فلا يضيع ما تمرّنت عليه ولا يُحسب مرتين في إتقان السورة. تعيد true إن تغيّر شيء.
+   */
+  function migrate(state, n, segs) {
+    const seg = state && state.seg;
+    if (!seg || !segs.length) return false;
+    const keep = new Set(segs.map((g) => segKey(n, g)));
+    let ch = false;
+    for (const key of Object.keys(seg)) {
+      if (keep.has(key)) continue;
+      const m = /^(\d+):(\d+)-(\d+)$/.exec(key);
+      if (!m || +m[1] !== +n) continue;
+      const from = +m[2];
+      const to = segs.find((g) => g.from <= from && from <= g.to) || segs[segs.length - 1];
+      const nk = segKey(n, to), old = seg[key];
+      const g = (seg[nk] = seg[nk] || { h: [], w: to.words, at: 0 });
+      g.h = g.h.concat(old.h || []).slice(-20);
+      g.w = to.words; g.at = Math.max(g.at || 0, old.at || 0);
+      delete seg[key];
+      ch = true;
+    }
+    return ch;
+  }
 
   /* ================= توليد الأسئلة ================= */
   /** سياق السورة: الكلمات، وما يتلو كل كلمتين (لتجنّب بديل يصلح هو أيضاً) */
@@ -308,7 +347,7 @@
   const segScore = (state, key) => { const g = state && state.seg && state.seg[key]; if (!g || !g.h.length) return 0; return Math.round((100 * g.h.filter(Boolean).length / g.h.length) * Math.min(1, g.h.length / 6)); };
   const levelFor = (score) => (score >= 75 ? 2 : score >= 40 ? 1 : 0);
 
-  const api = { segments, segKey, context, buildLesson, check, levelOf, levelBase, xpTotals, sessionXP, mastery, summary, memoLabel, record, segScore, levelFor, rng, PARTS, SIZE, TOTAL, JUZ_SIZE, dayKey };
+  const api = { segments, segKey, segName, migrate, SEG_PAGES, context, buildLesson, check, levelOf, levelBase, xpTotals, sessionXP, mastery, summary, memoLabel, record, segScore, levelFor, rng, PARTS, SIZE, TOTAL, JUZ_SIZE, dayKey };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Quiz = Object.assign(root.Quiz || {}, api);
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -397,16 +436,17 @@
     let s;
     try { s = await A.getSurah(n); } catch (e) { A.toast(navigator.onLine ? 'تعذّر تحميل السورة.' : 'هذه السورة لم تُحفظ على جهازك بعد. اتصل بالإنترنت مرة.', 4000); return; }
     const segs = Q.segments(s.ayahs), st = ST();
+    if (Q.migrate(st, n, segs)) { saveST(st); await refresh(); }
     if (!Object.keys(MAST).length) await refresh();
     const sc = scoreOf(n), m = MAST[n] || {};
     const rec = segs.findIndex((g) => Q.segScore(st, Q.segKey(n, g)) < 75);
     const ev = [];
     if (m.rec) ev.push(`التسميع: ${A.AR(Math.round(m.rec * 100))}٪`);
-    if (m.q) ev.push(`التمارين: ${A.AR(m.q)} إجابة`);
+    if (m.q) ev.push(`التمارين: ${m.q === 1 ? 'إجابة واحدة' : m.q === 2 ? 'إجابتان' : m.q <= 10 ? A.AR(m.q) + ' إجابات' : A.AR(m.q) + ' إجابة'}`);
     A.openSheet(`<h3>${A.esc(name(n))}</h3>
       <div class="qz-sh"><span class="qnum big ${tone(sc)}">${A.AR(sc)}٪</span><div><b>${Q.memoLabel(sc)}</b><small>${ev.length ? ev.join(' · ') : 'لا نتائج بعد: ابدأ بالتمرين أو التسميع'}</small></div></div>
-      ${segs.length > 1 ? `<p class="note">السورة مقسّمة إلى ${A.AR(segs.length)} دروس. ابدأ بالمقترح، أو اختر ما تريد.</p>` : ''}
-      <ul class="seglist">${segs.map((g, i) => { const v = Q.segScore(st, Q.segKey(n, g)); return `<li><button type="button" data-seg="${i}" class="${i === (rec < 0 ? 0 : rec) ? 'rec' : ''}"><span>${segs.length > 1 ? `الآيات ${A.AR(g.from)}–${A.AR(g.to)}` : 'السورة كاملة'}${i === (rec < 0 ? 0 : rec) ? '<em>المقترح</em>' : ''}</span>${bar(v)}<b>${v ? A.AR(v) + '٪' : 'ابدأ'}</b></button></li>`; }).join('')}</ul>
+      ${segs.length > 1 ? `<p class="note">السورة مقسّمة إلى ${A.AR(segs.length)} دروس${segs[0].p0 ? `، في كل درس ${A.AR(Q.SEG_PAGES)} صفحات من المصحف` : ''}. ابدأ بالمقترح، أو اختر ما تريد.</p>` : ''}
+      <ul class="seglist">${segs.map((g, i) => { const v = Q.segScore(st, Q.segKey(n, g)); return `<li><button type="button" data-seg="${i}" class="${i === (rec < 0 ? 0 : rec) ? 'rec' : ''}"><span>${segs.length > 1 ? Q.segName(g, A.AR) : 'السورة كاملة'}${i === (rec < 0 ? 0 : rec) ? '<em>المقترح</em>' : ''}${segs.length > 1 && g.p0 ? `<small>الآيات ${A.AR(g.from)}–${A.AR(g.to)}</small>` : ''}</span>${bar(v)}<b>${v ? A.AR(v) + '٪' : 'ابدأ'}</b></button></li>`; }).join('')}</ul>
       <div class="row"><button class="btn ghost" type="button" id="qs-read">${ico('i-mic')}سمّعها كاملة</button></div>`);
     $$('#sheet [data-seg]').forEach((b) => { b.onclick = () => { A.closeSheet(); start(n, +b.dataset.seg); }; });
     $('#qs-read').onclick = () => { A.closeSheet(); A.openSurah(n); };
@@ -425,6 +465,7 @@
     let s;
     try { s = await A.getSurah(n); } catch (e) { A.toast('تعذّر تحميل السورة. تحقّق من اتصالك.'); return; }
     const segs = Q.segments(s.ayahs);
+    if (Q.migrate(st, n, segs)) saveST(st);
     const i = segs.map((g, k) => [k, Q.segScore(st, Q.segKey(n, g))]).sort((a, b) => a[1] - b[1])[0][0];
     start(n, i, s);
   }
@@ -438,6 +479,7 @@
     const segs = Q.segments(s.ayahs);
     const seg = segs[Math.max(0, Math.min(segs.length - 1, segIndex || 0))];
     const st = ST(), key = Q.segKey(n, seg);
+    if (Q.migrate(st, n, segs)) saveST(st);
     const before = Q.segScore(st, key);
     const qs = Q.buildLesson(s, seg, { level: Q.levelFor(before), voice: A.canVoice() && !voiceMuted() });
     if (!qs.length) { A.toast('تعذّر توليد أسئلة لهذا المقطع'); return; }
@@ -445,7 +487,7 @@
     L = { n, s, segs, seg, key, before, total, queue: qs.slice(), initial: qs.length, solved: 0, first: new Map(), tries: new Map(), xp: 0, wrong: [], t0: Date.now(), combo: 0, best: 0, q: null, answer: null, checked: false, done: false };
     $('#quiz').hidden = false;
     document.body.style.overflow = 'hidden';
-    $('#qz-title').textContent = name(n) + (segs.length > 1 ? ` · ${A.AR(seg.from)}–${A.AR(seg.to)}` : '');
+    $('#qz-title').textContent = name(n) + (segs.length > 1 ? (seg.p0 ? ` · ص ${A.AR(seg.p0)}${seg.p1 !== seg.p0 ? '–' + A.AR(seg.p1) : ''}` : ` · ${A.AR(seg.from)}–${A.AR(seg.to)}`) : '');
     A.pushNav();
     next();
     if (root.Guide) root.Guide.tips('quiz');
@@ -645,7 +687,7 @@
     st.last = [{ at: Date.now(), n: L.n, key: L.key, acc, xp: L.xp }, ...(st.last || [])].slice(0, 50);
     saveST(st);
     const dur = Math.round((Date.now() - L.t0) / 1000);
-    await A.saveQuiz({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind: 'quiz', ref: L.n, title: `تمرين: سورة ${name(L.n)}${L.segs.length > 1 ? ` (${A.AR(L.seg.from)}–${A.AR(L.seg.to)})` : ''}`, date: Date.now(), ok: 0, err: 0, hint: 0, skip: 0, judged: 0, total: 0, accuracy: acc, hidden: false, dur, qn: L.first.size, qok: firstOk, xp: L.xp });
+    await A.saveQuiz({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind: 'quiz', ref: L.n, title: `تمرين: سورة ${name(L.n)}${L.segs.length > 1 ? ` (${Q.segName(L.seg, A.AR)})` : ''}`, date: Date.now(), ok: 0, err: 0, hint: 0, skip: 0, judged: 0, total: 0, accuracy: acc, hidden: false, dur, qn: L.first.size, qok: firstOk, xp: L.xp });
     const after = await refresh();
     const up = after.xp.level > before.xp.level;
     const segAfter = Q.segScore(st, L.key);
@@ -653,7 +695,7 @@
     $('#qz-main').innerHTML = `<div class="qz-end">
       <div class="qz-trophy ${perfect ? 'gold' : ''}">${ico(perfect ? 'i-star8' : 'i-check')}</div>
       <h2>${perfect ? 'درس بلا أخطاء!' : 'أتممت التمرين!'}</h2>
-      <p class="qz-sub">${A.esc(name(L.n))}${L.segs.length > 1 ? ` · الآيات ${A.AR(L.seg.from)}–${A.AR(L.seg.to)}` : ''}</p>
+      <p class="qz-sub">${A.esc(name(L.n))}${L.segs.length > 1 ? ` · ${Q.segName(L.seg, A.AR)}` : ''}</p>
       <div class="qz-endstats"><div class="xp"><b>+${A.AR(L.xp)}</b><span>نقطة</span></div><div><b>${A.AR(acc)}٪</b><span>من أول محاولة</span></div><div><b>${A.AR(Math.floor(dur / 60))}:${A.AR(String(dur % 60).padStart(2, '0'))}</b><span>المدة</span></div></div>
       ${up ? `<div class="qz-up">${ico('i-star8')}ارتقيت إلى المستوى ${A.AR(after.xp.level)}!</div>` : ''}
       <div class="qz-lv"><div class="xpline"><b>المستوى ${A.AR(after.xp.level)}</b><span>${A.AR(after.xp.cur)} / ${A.AR(after.xp.need)}</span></div><div class="xpbar"><i id="qz-lvbar" style="width:${up ? 0 : before.xp.pct}%"></i></div></div>
