@@ -47,6 +47,7 @@
     };
     map.ayahAt = (g) => { let k = list.length ? +list[0].k : 1; for (const a of list) { if (a.start > g) break; k = +a.k; } return k; };
     map.lastAyah = list.length ? +list[list.length - 1].k : 1;
+    map.firstAyah = list.length ? +list[0].k : 1;
     return map;
   }
 
@@ -57,12 +58,18 @@
    * - الكلمة صحيحة حين يتجاوزها القارئ بكلمة كاملة، أو يمضي على تجاوزها HOLD م.ث من الصوت دون اشتباه، ولا خطأ مفتوح عندها.
    * - الخطأ يُرسل فور تأكيده، ومعه كل ما قبله (رصده «تلاوة» بعد أن طابق ما قبله، وإن تأخّر المتتبّع عنه).
    * - الكلمة الناقصة والمقطع المتجاوَز: نُنبّه حين يقول «تلاوة» إنه متأكد منه (due) أو يؤكده، لا عند مجرد الاشتباه
-   *   (يشتبه كثيراً ثم يتبيّن أن الكلمة قُرئت). ولا نتجاوز اشتباهاً فيهما قبل ٢٥ كلمة، كي لا يمرّ سطر متروك دون تنبيه.
+   *   (يشتبه كثيراً ثم يتبيّن أن الكلمة قُرئت). واشتباه لم يُحسم لا يحبس ما بعده أكثر من أربع كلمات (أو ٥ ث من الصوت):
+   *   نعتمد ما بعده، فإن أكّده «تلاوة» بعدُ أُرسل متأخراً (late).
+   * - حكم من «تلاوة» على كلمة لم يبلغها المتتبّع بعد (قبل أن يقفل على موضع القارئ، أو أبعد من موضعه بكلمتين):
+   *   لا يُعتدّ به. يحدث هذا مع الاستعاذة والبسملة في أول القراءة، فيطابقها «تلاوة» بكلمات بعيدة من المقطع.
    * - خطأ نبّهنا إليه ثم سحبه «تلاوة» (resolved / uncertain) والقارئ لم يعد إليه: يُلغى ولا يُحسب (revoke).
    * - كلمات لم يمرّ بها صوت القارئ أصلاً (قفز عن أربع كلمات فأكثر، كسطر) ولم يحكم فيها «تلاوة»: نعدّها مقطعاً متجاوَزاً.
    * - خطأ حسمه «تلاوة» بعد أن اعتمدنا الكلمة: يُرسل متأخراً (late) فتُخطّأ، وفي وضع التوقف يعود القارئ إليها.
    * في وضع «التوقف»: نرسل الخطأ مرة واحدة، ثم لا جديد حتى يعود القارئ إلى الكلمة ويقرأها صحيحة ويتجاوزها،
-   * أو يخطئ فيها من جديد (قراءة جديدة لها حكم جديد في «تلاوة»). */
+   * أو يخطئ فيها من جديد (قراءة جديدة لها حكم جديد في «تلاوة»). وما دام التطبيق ينتظر تصحيح الكلمة (wait) لا نحكم
+   * فيها حتى يُسمع صوت القارئ عليها: قد يتابع القراءة بعدها قبل أن ينتبه للتنبيه، فلا يُعدّ ذلك تجاوزاً لها. */
+  const AHEAD = 2;      // أبعد ما نقبل حكماً من «تلاوة» أمام موضع المتتبّع
+  const OPEN_MS = 5000; // اشتباه لم يُحسم منذ ٥ ث من الصوت: لا يحبس ما بعده
   const HOLD = 1000;   // م.ث من الصوت بعد تجاوز الكلمة: يكفي «تلاوة» ليشتبه فيها إن كانت خطأ
   const SETTLE = 1000; // وقفة: لم يتغيّر موضع القارئ منذ ثانية من الصوت
   class Adapter {
@@ -86,9 +93,18 @@
       this.mine = new Set();  // كلمات حكمنا عليها في هذه الجلسة (لا نُخطّئ متأخراً ما قُرئ قبلها)
       this.lost = false;     // فقد المتتبّع موضع القارئ منذ آخر تتبّع
       this.blind = new Set(); // كلمات لم يُسمع صوتها لأن المتتبّع كان فاقداً للموضع (لا نعدّها متروكة)
+      this.peek = -1;
+      this.ignored = 0;       // أحكام تجاهلناها لأنها أمام المتتبّع (للتشخيص)
     }
     tick(ms) { if (ms > this.clock) this.clock = ms; }
     feed(events) {
+      // أبعد موضع يبلغه المتتبّع في هذه الدفعة (قد يأتي حكم «تلاوة» قبل حدث الموضع في الدفعة نفسها)
+      this.peek = this.head;
+      for (const ev of events || []) {
+        if (!ev || ev.type !== 'position' || ev.state !== 'locked' || !ev.observed || !ev.observed[0]) continue;
+        const g = this.map(ev.observed[0].word);
+        if (g > this.peek) this.peek = g;
+      }
       for (const ev of events || []) {
         if (!ev) continue;
         if (ev.timeMs > this.clock) this.clock = ev.timeMs;
@@ -123,9 +139,15 @@
       const g = this.map(ev.location);
       if (g < 0) return;
       const cls = ev.errorClass;
+      // حكم على كلمة لم يبلغها المتتبّع: مطابقة خاطئة (كالاستعاذة والبسملة قبل المقطع)، لا نعتدّ به ولا بما يتبعه
+      let known = this.open.has(ev.id);
+      if (!known) for (const e of this.errs.values()) if (e.id === ev.id) { known = true; break; }
+      if (!known && (this.peek == null ? this.head : this.peek) < 0) { this.ignored++; return; }
+      if (!known && g > Math.max(this.head, this.peek == null ? -1 : this.peek) + AHEAD) { this.ignored++; return; }
       if (ev.state === 'suspected') {
         const was = this.open.get(ev.id);
-        this.open.set(ev.id, { g, cls, t: was ? was.t : (ev.timeMs || this.clock), ev });
+        // h0: موضع القارئ حين اشتبه «تلاوة» أول مرة (نعدّ ما قرأه بعده، لا بُعده عن الكلمة: المقطع المتروك بعيد من أوله)
+        this.open.set(ev.id, { g, cls, t: was ? was.t : (ev.timeMs || this.clock), h0: was ? was.h0 : Math.max(this.head, g), ev });
         if (ev.due && (cls === 'omitted_word' || cls === 'skipped_passage')) this._decide(ev, g);
       } else if (ev.state === 'confirmed') this._decide(ev, g);
       else if (ev.state === 'resolved' || ev.state === 'uncertain') {
@@ -158,13 +180,15 @@
       const t = this.passT.get(k);
       return t != null && k < this.head && this.clock - t >= HOLD;
     }
-    /** ctx: {pos, stop, final, settle} → {judged, pos, preview, notes} */
+    /** ctx: {pos, stop, final, settle, wait} → {judged, pos, preview, notes} */
     batch(ctx) {
       const P = Math.max(0, ctx.pos | 0);
       const stop = !!ctx.stop;
+      const wait = !!ctx.wait; // ينتظر التطبيق تصحيح الكلمة P
       const settle = ctx.settle || (this.head >= 0 && this.clock - this.headT >= SETTLE);
       // قفز عن أربع كلمات فأكثر (سطر) لم يمرّ بها صوته ولم يحكم فيها «تلاوة»: مقطع متروك
-      for (let k = P; k < this.head - 2; k++) {
+      // (لا وهو ينتظر تصحيح كلمة: كثيراً ما يتابع القارئ بعدها قبل أن ينتبه للتنبيه)
+      for (let k = P; !wait && k < this.head - 2; k++) {
         if (this.seen.has(k) || this.blind.has(k) || this.errs.has(k) || this.unsure.has(k)) continue;
         let r = k;
         while (r < this.head && !this.seen.has(r) && !this.blind.has(r)) r++;
@@ -178,8 +202,10 @@
       let limit = Infinity;
       for (const o of this.open.values()) {
         if (o.cls === 'added_word' || o.g < P) continue;
-        // اشتباه طال دون حسم: الكلمة الخاطئة بعد ١٢ كلمة، والناقصة والمتروك بعد ٢٥ (يُحسب لاحقاً إن أكّده «تلاوة»)
-        if (this.head - o.g > (o.cls === 'wrong_word' ? this.stale : 25)) continue;
+        // اشتباه طال دون حسم: الكلمة الخاطئة بعد ١٢ كلمة، والناقصة والمتروك بعد أن يقرأ بعد الاشتباه أربع كلمات،
+        // وأيّها بعد ٥ ث من الصوت (يُرسل متأخراً إن أكّده «تلاوة» بعدُ)
+        if (o.cls === 'wrong_word' ? this.head - o.g > this.stale : this.head - o.h0 > 4) continue;
+        if (this.clock - o.t > OPEN_MS && this.head > o.g + 1) continue;
         limit = Math.min(limit, o.g);
       }
       const openAt = (k) => { for (const o of this.open.values()) if (o.g === k && o.cls !== 'added_word') return true; return false; };
@@ -190,7 +216,8 @@
       // أول خطأ لم يُرسل: ما قبله طابقه «تلاوة» قبل أن يرصد الخطأ، فيُعتمد معه دون انتظار
       let floor = -1;
       for (const [k, e] of this.errs) if (!e.sent && k >= P && (floor < 0 || k < floor)) floor = k;
-      const can = (k) => ctx.final ? k <= this.head : k < floor || this._passed(k) || (settle && k < this.head);
+      // «ما قبل الخطأ» يُعتمد فقط إن بلغه المتتبّع فعلاً
+      const can = (k) => ctx.final ? k <= this.head : (k < floor && k <= this.head) || this._passed(k) || (settle && k < this.head);
       // التنبيهات المسحوبة تُطبَّق قبل الأحكام (يتقدّم القارئ إن كان ينتظر عندها)
       const revoke = this.revokes; this.revokes = [];
       const rv = new Set(revoke.map((x) => x.i));
@@ -210,6 +237,8 @@
           if (stop) break; // ما زال ينتظر تصحيحها
           continue;
         }
+        // ينتظر تصحيحها: لا حكم حتى يُسمع صوته عليها في هذه الجلسة
+        if (wait && k === P && !this.seen.has(k)) break;
         if (!can(k)) break;
         judged.push({ i: k, st: (this.seen.has(k) || k < floor) && !this.unsure.has(k) ? 'ok' : 'skip' });
       }
@@ -465,8 +494,8 @@
         else if (ev.type === 'checker') Engine.note({ e: 'chk', id: ev.id, s: ev.state, c: ev.errorClass, at: ev.location, o: ev.observed, due: ev.due || undefined, cf: ev.confidence, ms: ev.timeMs, sid: this.sid });
       }
       this.adapter.feed(events);
-      const res = this.adapter.batch({ pos: ctx.pos, stop: ctx.stop, final, settle });
-      if (res.judged.length || res.late.length || res.revoke.length) Engine.note({ e: 'out', P: ctx.pos, head: this.adapter.head, j: res.judged.map((j) => j.i + (j.st === 'ok' ? '' : ':' + j.st)).join(' '), late: res.late.map((x) => x.i), rv: res.revoke.map((x) => x.i), fin: final || undefined, set: settle || undefined });
+      const res = this.adapter.batch({ pos: ctx.pos, stop: ctx.stop, final, settle, wait: !!(ctx.sess && ctx.sess.waiting) });
+      if (res.judged.length || res.late.length || res.revoke.length) Engine.note({ e: 'out', P: ctx.pos, head: this.adapter.head, ign: this.adapter.ignored || undefined, w: ctx.sess && ctx.sess.waiting ? 1 : undefined, j: res.judged.map((j) => j.i + (j.st === 'ok' ? '' : ':' + j.st)).join(' '), late: res.late.map((x) => x.i), rv: res.revoke.map((x) => x.i), fin: final || undefined, set: settle || undefined });
       const W = ctx.words || [];
       const said = (list) => list.map((i) => (W[i] && (W[i].disp || W[i])) || '').join(' ');
       for (const x of res.revoke) this.onFinal({ judged: [], revoke: x, text: '', preview: [] });
@@ -529,7 +558,8 @@
         if ((ctx.pos | 0) >= (ctx.words || []).length) return;
         const map = makeMap(ctx);
         this.adapter = new Adapter(map);
-        const from = map.ayahAt(ctx.pos | 0);
+        // من الآية السابقة لآية الكلمة: كثيراً ما يعود القارئ إلى ما قبلها ليصل الكلام (وما قبل الكلمة لا يُحكم فيه)
+        const from = Math.max(map.firstAyah, map.ayahAt(ctx.pos | 0) - (why === 'stop' ? 1 : 0));
         const id = await Engine.start({ surah: +ctx.surah, fromAyah: from, toAyah: Math.max(from, map.lastAyah) }, (m) => this.message(m));
         Engine.note({ e: 'reopen', why, P: ctx.pos, from, sid: id });
         Engine.saveTrace();

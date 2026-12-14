@@ -44,7 +44,8 @@ function rig(n, stop) {
   const run = (events, o, clock) => {
     A.feed(events);
     if (clock) A.tick(clock);
-    const r = A.batch({ pos: S.pos, stop: S.stop, final: o === 'final', settle: o === 'settle' });
+    const r = A.batch({ pos: S.pos, stop: S.stop, final: o === 'final', settle: o === 'settle', wait: S.waiting });
+    for (const x of r.late || []) S.apply({ late: x });
     if (!r.judged.length) return null;
     const res = S.apply({ judged: r.judged, pos: r.pos, text: '' });
     log.push(res);
@@ -287,6 +288,79 @@ t('وضع التوقف: الكلمة الناقصة يُنبَّه إليها ح
   assert.strictEqual(r.run([chk('o1', 'confirmed', 'omitted_word', 112, 1, 3), pos(112, 3, 2, W(112, 1, 1))]), null, 'لا تنبيه مكرّر');
 });
 
+t('سجلّ المستخدم (صفحة ٣٣): استعاذة وبسملة قبل القراءة يطابقها «تلاوة» بكلمات بعيدة ← لا يُعتمد شيء ولا خطأ', () => {
+  // كان المحوّل يعتمد ١٣١ كلمة لم تُقرأ ويخطّئ الكلمة ١٣١ لأن «تلاوة» أكّد خطأً فيها قبل أن يقفل على موضع القارئ
+  const ctx = (() => { const s = surah(2); const from = s.ayahs[210].start, to = s.ayahs[215].start; return { surah: 2, words: s.words.slice(from, to), ayahs: s.ayahs.slice(210, 215).map((a) => Object.assign({}, a, { start: a.start - from })) }; })();
+  const map = TL.makeMap(ctx);
+  const A = new TL.Adapter(map);
+  const S = new M.Session(ctx.words, { strictness: 'mid', uthmani: true, stop: true });
+  const amb = (s, a, w, ms) => ({ type: 'position', timeMs: ms, state: 'ambiguous', observed: [{ word: W(s, a, w), span: { start: W(s, a, w), end: W(s, a, w) } }] });
+  const step = (evs) => { A.feed(evs); const r = A.batch({ pos: S.pos, stop: true, wait: S.waiting }); if (r.judged.length) S.apply({ judged: r.judged, pos: r.pos, text: '' }); return r; };
+  step([amb(1, 1, 2, 3000), { type: 'position', timeMs: 4000, state: 'acquiring', observed: [] }]);
+  step([chk('2:211:3#1', 'suspected', 'added_word', 2, 211, 3, 'iرaج', false, 4760)]);
+  const r = step([chk('2:215:13#4', 'suspected', 'wrong_word', 2, 215, 13, 'رaجIiبiسمiلAه', false, 8640), chk('2:215:13#4', 'confirmed', 'wrong_word', 2, 215, 13, 'رaجIiبiسمiلAه', false, 8640)]);
+  assert.strictEqual(r.judged.length, 0, JSON.stringify(r.judged.slice(0, 3)));
+  assert.strictEqual(S.pos, 0); assert.ok(!S.state.includes('err'));
+  assert.strictEqual(r.notes.length, 0, 'ولا «زيادة» من الاستعاذة');
+  // ثم يقرأ الصفحة من أولها: يتابعه كالعادة ولا خطأ عند ٢١٥:١٣
+  let t = 9000;
+  for (const a of ctx.ayahs) {
+    const n = (ctx.ayahs[ctx.ayahs.indexOf(a) + 1] || { start: ctx.words.length }).start - a.start;
+    for (let w = 1; w <= n; w++) { t += 400; step([pos(2, a.k, w, W(2, a.k, Math.max(1, w - 6)), t)]); }
+  }
+  A.tick(t + 1200);
+  const end = A.batch({ pos: S.pos, stop: true, final: true });
+  S.apply({ judged: end.judged, pos: end.pos, text: '' });
+  assert.ok(!S.state.includes('err'), S.state.join(','));
+  assert.ok(S.done, S.pos + '/' + S.N);
+});
+
+t('سجلّ المستخدم: اشتباه بكلمة ناقصة لم يُحسم لا يحبس التسميع (كان ٣١ ثانية): يُعتمد ما بعده بعد أربع كلمات، ويُخطّأ متأخراً إن أكّده', () => {
+  const r = rig(112, true);
+  const x = r.g(2, 1);
+  r.run([pos(112, 1, 1, null, 300), pos(112, 1, 2, null, 600), pos(112, 1, 3, null, 900), pos(112, 1, 4, null, 1200), pos(112, 2, 1, null, 1500)]);
+  r.run([pos(112, 2, 2, W(112, 2, 1), 1800), chk('o1', 'suspected', 'omitted_word', 112, 2, 1, '', false, 1800)]);
+  // يتابع: ٣:١ … ٤:٢ (ست كلمات بعد الاشتباه) دون حسم
+  let t = 1800;
+  for (const [a, w] of [[3, 1], [3, 2], [3, 3], [3, 4], [4, 1], [4, 2]]) { t += 350; r.run([pos(112, a, w, W(112, 2, 1), t)]); }
+  assert.ok(r.S.pos > x + 2, 'تقدّم التسميع رغم الاشتباه: ' + r.S.pos);
+  assert.ok(!r.S.state.includes('err'));
+  // ثم حسمه «تلاوة»: خطأ متأخر يعود إليه القارئ (وضع التوقف)
+  r.run([chk('o1', 'suspected', 'omitted_word', 112, 2, 1, '', true, t + 400), pos(112, 4, 3, W(112, 2, 1), t + 400)]);
+  assert.strictEqual(r.S.state[x], 'err');
+  assert.strictEqual(r.S.pos, x);
+});
+
+t('سجلّ المستخدم: ينتظر تصحيح كلمة والقارئ تابع بعدها في الجلسة الجديدة ← لا خطأ جديد عندها حتى يعود إليها', () => {
+  const r = rig(112, true);
+  const k = r.g(2, 1);
+  r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 3), pos(112, 1, 4), pos(112, 2, 1), pos(112, 2, 2), chk('e', 'confirmed', 'wrong_word', 112, 2, 1, 'لaه', false)]);
+  assert.strictEqual(r.S.pos, k); assert.ok(r.S.waiting);
+  const tries = r.S.tries.get(k) || 0;
+  // جلسة جديدة (كما بعد التوقف): المتتبّع يقفل بعيداً بعد الكلمة (القارئ لم ينتبه للتنبيه بعد)
+  const A2 = new TL.Adapter(r.map);
+  const step = (evs, o) => { A2.feed(evs); const b = A2.batch(Object.assign({ pos: r.S.pos, stop: true, wait: r.S.waiting }, o)); if (b.judged.length) r.S.apply({ judged: b.judged, pos: b.pos, text: '' }); return b; };
+  let b = step([pos(112, 4, 2, W(112, 4, 1), 900), pos(112, 4, 3, W(112, 4, 1), 1300)]);
+  b = step([pos(112, 4, 4, W(112, 4, 1), 1800)], { settle: true });
+  assert.strictEqual(b.judged.length, 0, JSON.stringify(b.judged));
+  assert.strictEqual(r.S.tries.get(k) || 0, tries, 'لا محاولة خاطئة جديدة');
+  assert.ok(r.S.waiting);
+  // يعود فيقرأها صحيحة ويتابع
+  step([pos(112, 2, 1, W(112, 2, 1), 4000), pos(112, 2, 2, W(112, 2, 1), 4400), pos(112, 3, 1, W(112, 2, 1), 4800)]);
+  A2.tick(6000); step([], { settle: true });
+  assert.ok(!r.S.waiting, r.S.state.join(','));
+  assert.ok(r.S.fixed.has(k));
+});
+
+t('حكم «غير واضح» على كلمة أمام القارئ بعيدة لا يجعلها «لم تُتحقَّق» حين يبلغها', () => {
+  const r = rig(112, false);
+  r.run([pos(112, 1, 1, null, 300), pos(112, 1, 2, null, 600), chk('u', 'suspected', 'wrong_word', 112, 4, 2, 'x', false, 600), chk('u', 'uncertain', 'wrong_word', 112, 4, 2, 'x', false, 700)]);
+  let t = 700;
+  for (const [a, w] of [[1, 3], [1, 4], [2, 1], [2, 2], [3, 1], [3, 2], [3, 3], [3, 4], [4, 1], [4, 2], [4, 3], [4, 4]]) { t += 350; r.run([pos(112, a, w, W(112, 1, 1), t)]); }
+  r.A.tick(t + 1500); r.run([], 'final');
+  assert.strictEqual(r.S.state[r.g(4, 2)], 'ok', r.S.state.join(','));
+});
+
 t('سطر متروك (skipped_passage) لا يمرّ دون تنبيه: يحبس ما بعده حتى يتأكد «تلاوة»، ثم يُخطَّأ', () => {
   // الإخلاص: يقرأ الآية ١ ثم يقفز إلى الآية ٤ (يترك الآيتين ٢ و٣)
   for (const stop of [true, false]) {
@@ -454,13 +528,13 @@ async function endTests() {
     let t = 2000;
     for (const [a, w] of [[3, 1], [3, 2], [3, 3], [3, 4], [4, 1], [4, 2], [4, 3], [4, 4], [4, 5]]) { t += 300; x.L.message({ type: 'events', events: [pos(112, a, w, null, t)], ms: t }); }
     await new Promise((r) => setTimeout(r, 20));
-    assert.deepStrictEqual(calls, ['start:2'], 'وقف عند الخطأ: جلسة جديدة من آيته');
+    assert.deepStrictEqual(calls, ['start:1'], 'وقف عند الخطأ: جلسة جديدة من الآية التي قبل آيته');
     // القارئ لم يعد إلى الخطأ وتابع إلى آخر السورة
     t = 0;
     for (const [a, w] of [[2, 1], [2, 2], [3, 1], [3, 2], [3, 3], [3, 4], [4, 1], [4, 2], [4, 3], [4, 4], [4, 5]]) { if (a === 2 && w === 1) continue; t += 300; x.L.message({ type: 'events', events: [pos(112, a, w, W(112, 2, 2), t)], ms: t }); }
     x.L.message({ type: 'events', events: [], ms: t + 1300 });
     await new Promise((r) => setTimeout(r, 20));
-    assert.deepStrictEqual(calls, ['start:2', 'end:7', 'start:2']);
+    assert.deepStrictEqual(calls, ['start:1', 'end:7', 'start:2']);
     assert.ok(!x.st.stopped); assert.strictEqual(x.L.sid, 7); assert.ok(x.S.waiting);
   });
   await atest('وضع التوقف: بعد كل توقف جلسة جديدة، فلا تتسلسل أخطاء «لم أسمعها» على الكلمات التالية', async () => {
