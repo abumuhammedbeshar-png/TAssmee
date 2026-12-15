@@ -69,6 +69,8 @@
    * أو يخطئ فيها من جديد (قراءة جديدة لها حكم جديد في «تلاوة»). وما دام التطبيق ينتظر تصحيح الكلمة (wait) لا نحكم
    * فيها حتى يُسمع صوت القارئ عليها: قد يتابع القراءة بعدها قبل أن ينتبه للتنبيه، فلا يُعدّ ذلك تجاوزاً لها. */
   const AHEAD = 2;      // أبعد ما نقبل حكماً من «تلاوة» أمام موضع المتتبّع
+  const JUMP = 3;       // قفزة المتتبّع إلى الأمام بأكثر من ثلاث كلمات (عن غير اتصال): لا نصدّقها حتى تثبت
+  const JUMP_MS = 2500; //   تثبت بكلمتين بعدها متتابعتين، أو ببقائه عندها ٢٫٥ ث
   const OPEN_MS = 5000; // اشتباه لم يُحسم منذ ٥ ث من الصوت: لا يحبس ما بعده
   const HOLD = 1000;   // م.ث من الصوت بعد تجاوز الكلمة: يكفي «تلاوة» ليشتبه فيها إن كانت خطأ
   const SETTLE = 1000; // وقفة: لم يتغيّر موضع القارئ منذ ثانية من الصوت
@@ -95,6 +97,8 @@
       this.blind = new Set(); // كلمات لم يُسمع صوتها لأن المتتبّع كان فاقداً للموضع (لا نعدّها متروكة)
       this.peek = -1;
       this.ignored = 0;       // أحكام تجاهلناها لأنها أمام المتتبّع (للتشخيص)
+      this.cand = null;       // قفزة إلى الأمام لم تثبت بعد
+      this.jumps = 0;         // مواضع قفز إليها المتتبّع ولم نصدّقها (للتشخيص)
     }
     tick(ms) { if (ms > this.clock) this.clock = ms; }
     feed(events) {
@@ -102,8 +106,8 @@
       this.peek = this.head;
       for (const ev of events || []) {
         if (!ev || ev.type !== 'position' || ev.state !== 'locked' || !ev.observed || !ev.observed[0]) continue;
-        const g = this.map(ev.observed[0].word);
-        if (g > this.peek) this.peek = g;
+        const c = ev.observed[0], g = this.map(c.word), sp = c.span ? this.map(c.span.start) : g;
+        if (g > this.peek && (this.peek < 0 || g - this.peek <= JUMP || (sp >= 0 && sp <= this.peek + 1))) this.peek = g;
       }
       for (const ev of events || []) {
         if (!ev) continue;
@@ -122,6 +126,18 @@
       let s = c.span ? this.map(c.span.start) : -1;
       if (s < 0 || s > g) s = g;
       s = Math.max(s, g - 400);
+      // قفزة إلى الأمام دون اتصال بما قبلها: كثيراً ما يخطئ المتتبّع لحظةً إلى عبارة متشابهة بعد آية ثم يعود.
+      // لا نعتمد ما بينهما ولا نتقدّم إليها حتى تثبت (كلمتان بعدها متتابعتان، أو يبقى عندها ٢٫٥ ث)
+      const H = this.head;
+      if (H >= 0 && g > H + JUMP && s > H + 1) {
+        const c = this.cand;
+        if (c && g > c.to && g <= c.to + JUMP && s <= c.to + 1) { c.to = g; c.n++; } // يتابع القراءة من موضع القفزة
+        else if (!(c && g === c.to)) this.cand = { to: g, from: s, n: 1, t };
+        const k = this.cand;
+        if (!(k.n >= 3 || (g >= k.to && t - k.t >= JUMP_MS))) { this.jumps++; return; }
+        s = Math.min(s, k.from);
+      }
+      this.cand = null;
       if (this.lost && this.head >= 0) for (let k = this.head + 1; k < s; k++) this.blind.add(k);
       this.lost = false;
       for (let k = s; k <= g; k++) { this.seen.add(k); if (!this.reachT.has(k)) this.reachT.set(k, t); }
@@ -147,7 +163,7 @@
       if (ev.state === 'suspected') {
         const was = this.open.get(ev.id);
         // h0: موضع القارئ حين اشتبه «تلاوة» أول مرة (نعدّ ما قرأه بعده، لا بُعده عن الكلمة: المقطع المتروك بعيد من أوله)
-        this.open.set(ev.id, { g, cls, t: was ? was.t : (ev.timeMs || this.clock), h0: was ? was.h0 : Math.max(this.head, g), ev });
+        this.open.set(ev.id, { g, cls, t: was ? was.t : (ev.timeMs || this.clock), h0: was ? was.h0 : Math.max(this.head, this.cand ? this.cand.to : -1, g), ev });
         if (ev.due && (cls === 'omitted_word' || cls === 'skipped_passage')) this._decide(ev, g);
       } else if (ev.state === 'confirmed') this._decide(ev, g);
       else if (ev.state === 'resolved' || ev.state === 'uncertain') {
@@ -180,9 +196,11 @@
       const t = this.passT.get(k);
       return t != null && k < this.head && this.clock - t >= HOLD;
     }
-    /** ctx: {pos, stop, final, settle, wait} → {judged, pos, preview, notes} */
+    /** ctx: {pos, stop, final, settle, wait, user} → {judged, pos, preview, notes} */
     batch(ctx) {
       const P = Math.max(0, ctx.pos | 0);
+      // أوقف القارئ التسميع: «تلاوة» يحسم عند الإنهاء ما بعد موضعه «ناقصاً»، وهو لم يبلغه بعد
+      if (ctx.final && ctx.user) for (const [k, e] of [...this.errs]) if (k > this.head && !e.sent && (e.cls === 'omitted_word' || e.cls === 'skipped_passage' || e.cls === 'gap')) this.errs.delete(k);
       const stop = !!ctx.stop;
       const wait = !!ctx.wait; // ينتظر التطبيق تصحيح الكلمة P
       const settle = ctx.settle || (this.head >= 0 && this.clock - this.headT >= SETTLE);
@@ -480,7 +498,7 @@
         this.settleT = setTimeout(() => { if (this.active && !this.ending) { this.handle([], false, true); this.maybeEnd(true); } }, 1500);
       } else if (m.type === 'error' && this.active) this.onError('engine-run', m.message);
     }
-    handle(events, final, settle) {
+    handle(events, final, settle, user) {
       if (!this.adapter) return;
       const ctx = this.context() || {};
       if (this.sess0 && ctx.sess && ctx.sess !== this.sess0) return; // فُتح نص آخر في الأثناء
@@ -494,8 +512,8 @@
         else if (ev.type === 'checker') Engine.note({ e: 'chk', id: ev.id, s: ev.state, c: ev.errorClass, at: ev.location, o: ev.observed, due: ev.due || undefined, cf: ev.confidence, ms: ev.timeMs, sid: this.sid });
       }
       this.adapter.feed(events);
-      const res = this.adapter.batch({ pos: ctx.pos, stop: ctx.stop, final, settle, wait: !!(ctx.sess && ctx.sess.waiting) });
-      if (res.judged.length || res.late.length || res.revoke.length) Engine.note({ e: 'out', P: ctx.pos, head: this.adapter.head, ign: this.adapter.ignored || undefined, w: ctx.sess && ctx.sess.waiting ? 1 : undefined, j: res.judged.map((j) => j.i + (j.st === 'ok' ? '' : ':' + j.st)).join(' '), late: res.late.map((x) => x.i), rv: res.revoke.map((x) => x.i), fin: final || undefined, set: settle || undefined });
+      const res = this.adapter.batch({ pos: ctx.pos, stop: ctx.stop, final, settle, user, wait: !!(ctx.sess && ctx.sess.waiting) });
+      if (res.judged.length || res.late.length || res.revoke.length) Engine.note({ e: 'out', P: ctx.pos, head: this.adapter.head, ign: this.adapter.ignored || undefined, jmp: this.adapter.jumps || undefined, w: ctx.sess && ctx.sess.waiting ? 1 : undefined, j: res.judged.map((j) => j.i + (j.st === 'ok' ? '' : ':' + j.st)).join(' '), late: res.late.map((x) => x.i), rv: res.revoke.map((x) => x.i), fin: final || undefined, set: settle || undefined });
       const W = ctx.words || [];
       const said = (list) => list.map((i) => (W[i] && (W[i].disp || W[i])) || '').join(' ');
       for (const x of res.revoke) this.onFinal({ judged: [], revoke: x, text: '', preview: [] });
@@ -520,7 +538,40 @@
       }
       for (const n of res.notes) { try { this.onNote(n); } catch (e) { /* ignore */ } }
       if (!final && this.active) this.onPartial({ judged: [], preview: res.preview, text: '' });
-      if (!final) this.afterStop(ctx);
+      if (!final) { this.lookAway(ctx); this.afterStop(ctx) || this.widen(ctx); }
+    }
+    /** مقطع قصير بعد التوقف: صحّح القارئ وبلغ آيته الأخيرة → جلسة بالمقطع كله من آية موضعه */
+    widen(ctx) {
+      const A = this.adapter, S = ctx && ctx.sess;
+      if (!this.narrow || !A || !S || S.waiting || A.head < 0 || this.ending) return;
+      if (A.map.ayahAt(A.head) < this.narrow) return;
+      this.narrow = 0;
+      // نعتمد ما قرأه قبل موضعه الآن، ونحمل إلى الجلسة الجديدة أنه سُمع حتى موضعه (لا تسمع ما قيل قبل بدئها)
+      this.handle([], false, true);
+      const P = (this.context() || {}).pos | 0;
+      this.carry = [...A.seen].filter((k) => k >= P && k <= A.head);
+      this.restart('widen');
+    }
+    /**
+     * ينتظر التطبيق تصحيح كلمة والقارئ يقرأ من آية أخرى في السورة (يتابعه «تلاوة» فيها كلمةً كلمة):
+     * كثيراً ما يكون قد انتقل إلى آية تشبهها (متشابهات). ننبّهه مرة: أين هو، وإلى أين يعود.
+     */
+    lookAway(ctx) {
+      const A = this.adapter, S = ctx && ctx.sess;
+      if (!A || !S || !S.waiting) { this.away = null; return; }
+      const at = A.cand ? A.cand.to : A.head, P = S.pos;
+      if (at < 0 || Math.abs(at - P) <= 30) { this.away = null; return; }
+      const k = A.map.ayahAt(at), want = A.map.ayahAt(P);
+      if (k < 0 || k === want) return;
+      const w = this.away;
+      if (w && w.k === k) { if (at > w.last) { w.n++; w.last = at; } }
+      else this.away = { k, n: 1, last: at };
+      const key = P + ':' + k;
+      if (this.away.n >= 3 && this.awayNoted !== key) {
+        this.awayNoted = key;
+        Engine.note({ e: 'away', P, ayah: k, want });
+        try { this.onNote({ type: 'elsewhere', ayah: k, want }); } catch (e) { /* ignore */ }
+      }
     }
     /**
      * وضع «التوقف»: كلما وقف التطبيق عند خطأ (جديد أو مكرّر) نبدأ جلسة «تلاوة» جديدة من آية الكلمة.
@@ -529,14 +580,15 @@
      */
     afterStop(ctx) {
       const S = ctx && ctx.sess;
-      if (!S || !S.stop || !this.active || this.ending) return;
+      if (!S || !S.stop || !this.active || this.ending) return false;
       const key = S.waiting ? S.pos + ':' + (S.tries.get(S.pos) || 0) + ':' + S.state[S.pos] : '';
-      if (key === (this.waitKey || '')) return;
+      if (key === (this.waitKey || '')) return false;
       this.waitKey = key;
-      if (key) this.restart('stop');
+      if (key) { this.restart('stop'); return true; }
+      return false;
     }
     async restart(why) {
-      if (!this.active || this.ending || !this.sid) return;
+      if (!this.active || this.ending || !this.sid) return false;
       this.ending = true;
       clearTimeout(this.settleT);
       const old = this.sid;
@@ -544,6 +596,7 @@
       this.pend = [];
       Engine.drop(old);
       try { await this.reopen(why); } finally { this.ending = false; }
+      return true;
     }
     pcm(pcm) {
       if (!this.active) return;
@@ -558,10 +611,19 @@
         if ((ctx.pos | 0) >= (ctx.words || []).length) return;
         const map = makeMap(ctx);
         this.adapter = new Adapter(map);
+        for (const k of this.carry || []) this.adapter.seen.add(k);
+        this.carry = null;
         // من الآية السابقة لآية الكلمة: كثيراً ما يعود القارئ إلى ما قبلها ليصل الكلام (وما قبل الكلمة لا يُحكم فيه)
-        const from = Math.max(map.firstAyah, map.ayahAt(ctx.pos | 0) - (why === 'stop' ? 1 : 0));
-        const id = await Engine.start({ surah: +ctx.surah, fromAyah: from, toAyah: Math.max(from, map.lastAyah) }, (m) => this.message(m));
-        Engine.note({ e: 'reopen', why, P: ctx.pos, from, sid: id });
+        const kp = map.ayahAt(ctx.pos | 0);
+        const from = Math.max(map.firstAyah, kp - (why === 'stop' ? 1 : 0));
+        // بعد التوقف: مقطع قصير حول الكلمة (إلى آيتين بعدها). يعيد القارئ عادةً عبارة قصيرة، وكثير منها يتكرر في السورة
+        // («إن الله غفور رحيم»)، فإذا كان المقطع إلى آخر السورة لم يقفل «تلاوة» على موضعه لكثرة أمثالها فيه.
+        // ويتابعه «تلاوة» إن قرأ بعد آخر المقطع؛ ونوسّعه إلى آخر النص حين يبلغ آيته الأخيرة (widen)
+        const to = why === 'stop' ? Math.min(map.lastAyah, kp + 2) : map.lastAyah;
+        this.narrow = to < map.lastAyah ? to : 0;
+        this.away = null;
+        const id = await Engine.start({ surah: +ctx.surah, fromAyah: from, toAyah: Math.max(from, to) }, (m) => this.message(m));
+        Engine.note({ e: 'reopen', why, P: ctx.pos, from, to, sid: id });
         Engine.saveTrace();
         if (!this.active) { Engine.drop(id); return; }
         this.sid = id;
@@ -617,7 +679,7 @@
       if (!sid) return Promise.resolve();
       this.sid = 0;
       // ننهي الجلسة: يُحسم كل خطأ مفتوح وتُعتمد الكلمة الأخيرة
-      return Engine.end(sid).then((events) => { this.handle(events, true); }).catch(() => {}).finally(() => { Engine.drop(sid); Engine.note({ e: 'stop', sid }); Engine.saveTrace(); });
+      return Engine.end(sid).then((events) => { this.handle(events, true, false, true); }).catch(() => {}).finally(() => { Engine.drop(sid); Engine.note({ e: 'stop', sid }); Engine.saveTrace(); });
     }
   }
 

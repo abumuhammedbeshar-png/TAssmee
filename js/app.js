@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 32; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 34; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -744,7 +744,7 @@
         const was = !!R.listener;
         if (was) await stopListening();
         if (!R.sess) return;
-        R.sess.setPos(pg.start); R.vcur = null; R.live = [];
+        R.sess.setPos(pg.start); R.vcur = null; R.live = []; tlNote({ e: 'setPos', i: pg.start, page: p });
         paintAll(); updateStats(); saveResume();
         const el = $(`#r-text .qpg[data-p="${p}"]`);
         if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); else scrollToCur(true);
@@ -964,6 +964,13 @@
         if (R.listener !== L || !R.sess) return;
         // جهاز أبطأ من القراءة: التنبيه يصل متأخراً بقدر ذلك
         if (n.type === 'slow') { toast(`«تلاوة» يعالج صوتك أبطأ من قراءتك على هذا الجهاز (متأخر نحو ${secs(n.lag, 1)} ث)، فتصل التنبيهات متأخرة. جرّب «المعلّم» من زر «المحرّك»`, 7000); return; }
+        // ينتظر تصحيح كلمة والقارئ في آية أخرى (غالباً آية تشبهها): نقول له أين هو وإلى أين يعود
+        if (n.type === 'elsewhere') {
+          buzz(40);
+          heardBar(`<b>أنت تقرأ من الآية ${AR(n.ayah)}</b>، والمطلوب الآية ${AR(n.want)}: ارجع إلى الكلمة المظلّلة`, 'bad');
+          R.holdBar = Date.now() + 4000;
+          return;
+        }
         if (R.sess.waiting || n.type !== 'added') return;
         buzz(40);
         heardBar(`<b>زدتَ كلمة ليست في الآية</b>${n.heard ? ` · سمعتُ: «${esc(n.heard)}»` : ''}`, 'bad');
@@ -1012,10 +1019,13 @@
     if (!silent) toast(S.hidden ? 'وضع الحفظ: النص مخفيّ ويظهر كلما قرأته' : 'النص ظاهر');
   }
 
+  /** ما يفعله القارئ بيده أثناء «تلاوة» (تلميح، بدء من موضع) يُسجَّل في سجلّها ليُفهم ما جرى */
+  const tlNote = (x) => { try { if (R.kind === 'quran' && R.listener && R.leng === 'tilawa' && window.Tilawa) window.Tilawa.Engine.note(x); } catch (e) { /* ignore */ } };
   function hint() {
     if (!R.sess) return;
     const wasWaiting = R.sess.waiting;
     const g = R.sess.hint();
+    tlNote({ e: 'hint', i: g });
     if (g < 0) return;
     R.sess.endPhrase();
     paint(g); moveCur(); ensureAhead(); updateStats(); scrollToCur(); saveResume();
@@ -1180,7 +1190,7 @@
         ${a ? `<button class="btn ghost" id="w-play"><svg><use href="#i-play"/></svg>استمع إلى الآية ${AR(a.k)}</button>` : ''}
         ${veiled ? '<button class="btn ghost" id="w-peek"><svg><use href="#i-eye"/></svg>اكشف الكلمة</button>' : ''}
       </div>`);
-    $('#w-here').onclick = () => { R.sess.setPos(i); ensureAhead(); paintAll(); updateStats(); saveResume(); closeSheet(); toast('سيبدأ التسميع من هذه الكلمة'); };
+    $('#w-here').onclick = () => { R.sess.setPos(i); tlNote({ e: 'setPos', i }); ensureAhead(); paintAll(); updateStats(); saveResume(); closeSheet(); toast('سيبدأ التسميع من هذه الكلمة'); };
     if (a) $('#w-play').onclick = () => { closeSheet(); playAyah(a.k, a.g); };
     if (veiled) $('#w-peek').onclick = () => { $('#w-big').textContent = R.words[i].disp; $('#w-peek').remove(); };
   }

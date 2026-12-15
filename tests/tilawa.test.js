@@ -361,6 +361,53 @@ t('حكم «غير واضح» على كلمة أمام القارئ بعيدة �
   assert.strictEqual(r.S.state[r.g(4, 2)], 'ok', r.S.state.join(','));
 });
 
+t('سجلّ المستخدم (البقرة ١٧٣): قفزة خاطئة للمتتبّع إلى آية بعدها ثم عودة ← لا يُعتمد ما بينهما («لم تُتحقَّق»)، ويُتابَع القارئ', () => {
+  // كان المحوّل يعتمد ٣٠ كلمة «لم تُتحقَّق» لأن المتتبّع قفز لحظةً من ١٧٣:١ إلى ١٧٤:٦ ثم عاد
+  const r = rig(2, true);
+  let t = 0;
+  const go = (evs) => { t += 400; return r.run(evs.map((e) => Object.assign(e, { timeMs: t }))); };
+  r.S.pos = r.g(172, 1); for (let i = 0; i < r.S.pos; i++) r.S.state[i] = 'ok';
+  for (let w = 1; w <= 14; w++) go([pos(2, 172, w, W(2, 172, 1))]);
+  go([pos(2, 173, 1, W(2, 172, 7)), pos(2, 174, 6, W(2, 174, 6))]);
+  go([pos(2, 173, 12, W(2, 173, 12))]);
+  go([pos(2, 174, 7, W(2, 174, 6))]);
+  r.A.tick(t + 1500); r.run([], 'settle');
+  assert.ok(r.S.pos <= r.g(173, 2), 'لم يقفز التطبيق: ' + r.S.pos);
+  assert.strictEqual(r.S.state.slice(r.g(173, 2), r.g(174, 6)).filter((x) => x !== 'p').length, 0);
+  // القارئ يقرأ ١٧٣ كلها ثم ١٧٤
+  for (let w = 2; w <= 25; w++) go([pos(2, 173, w, W(2, 172, 7))]);
+  for (let w = 1; w <= 8; w++) go([pos(2, 174, w, W(2, 172, 7))]);
+  r.A.tick(t + 1500); r.run([], 'settle');
+  const seg = r.S.state.slice(r.g(173, 1), r.g(174, 6));
+  assert.strictEqual(seg.filter((x) => x === 'ok').length, seg.length, seg.join(','));
+  assert.ok(r.A.jumps >= 3);
+});
+
+t('قفزة حقيقية (ترك سطراً ثم تابع) تثبت بكلمتين بعدها، فيُنبَّه إلى المتروك', () => {
+  const r = rig(112, true);
+  const a2 = r.g(2, 1);
+  r.run([pos(112, 1, 1), pos(112, 1, 2), pos(112, 1, 3), pos(112, 1, 4)]);
+  let res = r.run([pos(112, 4, 1, W(112, 4, 1))]);
+  assert.ok(!res, 'قفزة واحدة لا تكفي');
+  res = r.run([pos(112, 4, 2, W(112, 4, 1)), pos(112, 4, 3, W(112, 4, 1))]);
+  assert.ok(res && res.error === a2, JSON.stringify(res));
+});
+
+t('سجلّ المستخدم (البقرة ١٧٤): إيقاف التسميع لا يُخطّئ الكلمة التالية التي لم يبلغها', () => {
+  // عند الإنهاء يؤكد «تلاوة» ما بعد موضع القارئ «ناقصاً»
+  for (const user of [true, false]) {
+    const r = rig(112, true);
+    r.run([pos(112, 1, 1, null, 300), pos(112, 1, 2, null, 600), pos(112, 1, 3, null, 900)]);
+    r.run([chk('o', 'suspected', 'omitted_word', 112, 1, 4, '', false, 1000)]);
+    r.A.feed([{ type: 'position', state: 'lost', observed: [], timeMs: 1100 }, chk('o', 'confirmed', 'omitted_word', 112, 1, 4, '', false, 1100)]);
+    r.A.tick(1200);
+    const b = r.A.batch({ pos: r.S.pos, stop: true, final: true, user });
+    r.S.apply({ judged: b.judged, pos: b.pos, text: '' });
+    if (user) assert.ok(!r.S.state.includes('err'), r.S.state.join(','));
+    else assert.strictEqual(r.S.state[r.g(1, 4)], 'err', 'في نهاية السورة (لا بإيقاف القارئ) يبقى حكم «تلاوة»');
+  }
+});
+
 t('سطر متروك (skipped_passage) لا يمرّ دون تنبيه: يحبس ما بعده حتى يتأكد «تلاوة»، ثم يُخطَّأ', () => {
   // الإخلاص: يقرأ الآية ١ ثم يقفز إلى الآية ٤ (يترك الآيتين ٢ و٣)
   for (const stop of [true, false]) {
@@ -568,13 +615,53 @@ async function endTests() {
     // الجلسة الجديدة: «تلاوة» يقفل أول مرة عند ٢:١ ونافذته تبدأ من ١:٣ (الكلمة المعادة)
     let t = 400;
     x.L.message({ type: 'events', events: [{ type: 'position', state: 'acquiring', observed: [], timeMs: t }], ms: t });
-    for (const [a, w] of [[2, 1], [2, 2], [3, 1], [3, 2]]) { t += 400; x.L.message({ type: 'events', events: [pos(112, a, w, W(112, 1, 3), t)], ms: t }); }
-    x.L.message({ type: 'events', events: [], ms: t + 1100 });
+    for (const [a, w] of [[2, 1], [2, 2], [3, 1]]) { t += 400; x.L.message({ type: 'events', events: [pos(112, a, w, W(112, 1, 3), t)], ms: t }); }
+    await new Promise((r) => setTimeout(r, 20));
     assert.ok(!x.S.waiting, 'صُحّحت');
     assert.deepStrictEqual([...x.S.fixed], [k]);
     assert.strictEqual(x.S.state.filter((s) => s === 'err').length, 1, x.S.state.join(','));
-    assert.deepStrictEqual(calls, ['start:1'], 'لا إعادة أخرى');
+    assert.strictEqual(calls[0], 'start:1', 'جلسة واحدة بعد التوقف');
+    // صحّح وبلغ آخر المقطع القصير (آيتان بعد آية الخطأ): تتّسع الجلسة إلى آخر السورة من آية موضعه
+    assert.deepStrictEqual(calls.slice(1), ['start:3'], JSON.stringify(calls));
+    assert.ok(TL.Engine.trace.some((e) => e.e === 'reopen' && e.why === 'widen' && e.to === 4));
+    // الجلسة الواسعة تقفل بعد كلمتين من موضعه: ما بينهما سُمع في الجلسة السابقة، فلا يُعدّ «لم تُتحقَّق»
+    await new Promise((r) => setTimeout(r, 20));
+    const h = x.S.pos;
+    assert.strictEqual(x.L.sid, 7);
+    assert.ok(h >= x.g(3, 1), 'اعتُمد ما قبل موضعه: ' + h);
+    let t2 = 0;
+    // تسمع الجلسة الجديدة من ٣:٢ (ما قاله القارئ بعد بدئها)؛ و٣:١ سمعتها الجلسة السابقة
+    for (const [a, w] of [[3, 2], [3, 3], [3, 4], [4, 1]]) { t2 += 400; x.L.message({ type: 'events', events: [pos(112, a, w, W(112, 3, 2), t2)], ms: t2 }); }
+    x.L.message({ type: 'events', events: [], ms: t2 + 1100 });
+    assert.ok(x.S.pos > h + 2, h + ' → ' + x.S.pos);
+    assert.ok(!x.S.state.includes('skip'), x.S.state.join(','));
   });
+  await atest('سجلّ المستخدم (البقرة ١٧٠): ينتظر تصحيح كلمة والقارئ انتقل إلى آية تشبهها (٩١) ← تنبيه واحد: أين هو وإلى أين يعود؛ والجلسة بعد التوقف مقطع قصير', async () => {
+    calls.length = 0;
+    const ctx = surah(2);
+    const S = new M.Session(ctx.words, { strictness: 'mid', uthmani: true, stop: true });
+    const notes = [];
+    const L = new TL.Listener({ context: () => Object.assign({}, ctx, { pos: S.pos, stop: S.stop, sess: S }), onFinal: (r) => S.apply(r), onNote: (n) => notes.push(n) });
+    const map = TL.makeMap(ctx);
+    const P = map(W(2, 170, 4));
+    for (let i = 0; i < P; i++) S.state[i] = 'ok';
+    S.pos = P;
+    L.active = true; L.sid = 1; L.adapter = new TL.Adapter(map); L.sess0 = S;
+    let t = 0;
+    for (let w = 1; w <= 5; w++) { t += 300; L.message({ type: 'events', events: [pos(2, 170, w, W(2, 170, 1), t)], ms: t }); }
+    L.message({ type: 'events', events: [chk('e', 'confirmed', 'wrong_word', 2, 170, 4, 'AمiنUبi', false, t)], ms: t });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(S.waiting && S.pos === P);
+    const ro = TL.Engine.trace.filter((e) => e.e === 'reopen').pop();
+    assert.ok(ro && ro.why === 'stop' && ro.from === 169 && ro.to === 172, JSON.stringify(ro));
+    // الجلسة الجديدة: القارئ يقرأ من الآية ٩١ («وإذا قيل لهم آمنوا بما أنزل الله…»)
+    t = 0;
+    for (let w = 5; w <= 10; w++) { t += 400; L.message({ type: 'events', events: [pos(2, 91, w, W(2, 91, 1), t)], ms: t }); }
+    assert.strictEqual(notes.filter((n) => n.type === 'elsewhere').length, 1, JSON.stringify(notes));
+    assert.deepStrictEqual(notes.find((n) => n.type === 'elsewhere'), { type: 'elsewhere', ayah: 91, want: 170 });
+    assert.ok(S.waiting && S.pos === P, 'لا حكم على كلماته هناك');
+  });
+
   await atest('الصوت أثناء بدء الجلسة الجديدة لا يضيع: يُرسل إليها بعد بدئها', async () => {
     calls.length = 0;
     const x = mkL(true);
