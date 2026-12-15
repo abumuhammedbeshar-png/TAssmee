@@ -152,10 +152,10 @@ h1,h2,h3,h4{margin:0;line-height:1.25;text-wrap:balance}
 .pline i{display:block;height:100%;width:0;background:var(--primary);transition:width .3s}
 
 .rtext{flex:1;overflow-y:auto;padding:18px max(5vw,16px) 230px;overscroll-behavior:contain}
-.page{max-width:760px;margin:0 auto;background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:clamp(16px,4vw,34px);box-shadow:var(--shadow)}
+.page{max-width:760px;margin:0 auto;background:var(--page);border:1px solid var(--line);border-radius:var(--r);padding:clamp(16px,4vw,34px);box-shadow:var(--shadow)}
 .stitle{display:flex;justify-content:center;margin-bottom:6px}
 .stitle span{font:calc(var(--fs) * .9)/1.6 var(--quran);padding:2px 30px;border:1.5px solid var(--gold);border-radius:12px;position:relative;
-  background:linear-gradient(var(--paper),var(--paper)) padding-box}
+  background:linear-gradient(var(--page),var(--page)) padding-box}
 .stitle span::before,.stitle span::after{content:"";position:absolute;top:50%;width:10px;height:10px;background:var(--gold);transform:translateY(-50%) rotate(45deg)}
 .stitle span::before{right:-5px}.stitle span::after{left:-5px}
 .basmala{text-align:center;font:var(--fs)/2 var(--quran);margin:4px 0 8px}
@@ -190,7 +190,7 @@ h1,h2,h3,h4{margin:0;line-height:1.25;text-wrap:balance}
 @keyframes waitpulse{50%{background:transparent}}
 @media (prefers-reduced-motion:reduce){.w.s-err.wait{animation:none}}
 .am{display:inline-grid;place-items:center;min-width:1.55em;height:1.55em;padding:0 .2em;margin:0 .1em;vertical-align:.2em;border-radius:50%;
-  font:600 calc(var(--fs) * .46)/1 var(--ui);color:var(--gold-ink);border:1.5px solid var(--gold);box-shadow:0 0 0 2px var(--paper),0 0 0 3px color-mix(in srgb,var(--gold) 45%,transparent)}
+  font:600 calc(var(--fs) * .46)/1 var(--ui);color:var(--gold-ink);border:1.5px solid var(--gold);box-shadow:0 0 0 2px var(--page),0 0 0 3px color-mix(in srgb,var(--gold) 45%,transparent)}
 .am.playing{background:var(--gold);color:#2a1e05}
 /* علامة الآية بخط مصحف المدينة: الخط نفسه يرسم الرقم داخل زخرفة نهاية الآية كما في المصحف */
 .mushaf .am,.qz-card .am{border:0;box-shadow:none;border-radius:10px;min-width:0;height:auto;padding:0 .08em;margin:0 .04em;vertical-align:baseline;
@@ -657,7 +657,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:14px;padding:6px 0}
 
 /* ---------- صفحات المصحف ---------- */
 .qpg{margin:16px 0 8px;font-size:12.5px}
-.qpg:first-child{margin-top:2px}
+.qpg:first-child,.mpage:first-child .qpg{margin-top:2px}
 .qpg span{white-space:nowrap}
 .pgmk{font-style:normal;font-size:11.5px;padding:1px 8px;border-radius:99px;white-space:nowrap}
 .pgmk.e{background:var(--err-bg);color:var(--err)}
@@ -698,3 +698,122 @@ details summary{cursor:pointer;color:var(--muted);font-size:14px;padding:6px 0}
 .num.pg{border:1.5px solid var(--gold);border-radius:10px;width:38px;height:38px}
 .pgrow .sname{font:600 18px/1.5 var(--ui)}
 .badge.err{background:var(--err-bg);color:var(--err)}
+
+/* ============ الإصدار ٣٥: لون الصفحة، عرض الصفحات، الاستماع والتكرار، نافذة الآية، العلامات ============ */
+/* لون صفحة المصحف (لا يغيّر بقية الواجهة) */
+:root{--page:var(--paper)}
+:root[data-paper=cream]{--page:#fbf3dc}
+:root[data-paper=sepia]{--page:#f1e2c0}
+@media (prefers-color-scheme:dark){
+  :root[data-paper=cream]:not([data-theme=light]){--page:#1c1912}
+  :root[data-paper=sepia]:not([data-theme=light]){--page:#241d12}
+}
+:root[data-theme=dark][data-paper=cream]{--page:#1c1912}
+:root[data-theme=dark][data-paper=sepia]{--page:#241d12}
+.seg.paper button[data-v=def]::before,.seg.paper button[data-v=cream]::before,.seg.paper button[data-v=sepia]::before{content:"";display:inline-block;width:12px;height:12px;border-radius:50%;margin-inline-end:6px;vertical-align:-1px;border:1px solid var(--line)}
+.seg.paper button[data-v=def]::before{background:#fffdf8}
+.seg.paper button[data-v=cream]::before{background:#fbf3dc}
+.seg.paper button[data-v=sepia]::before{background:#f1e2c0}
+
+/* أقسام الصفحات: في العرض المتصل لا أثر لها */
+.mpage,.mpage-in{display:contents}
+.mhead,.mfoot{display:none}
+
+/* عرض الصفحات: صفحة في كل شاشة، تُقلَّب بالسحب أفقياً، وتُمرَّر عمودياً إن طالت */
+#r-text.paged{overflow:hidden;padding:0;display:flex}
+#r-text.paged>.page{flex:1;display:flex;width:100%;max-width:none;margin:0;padding:0;background:none;border:0;border-radius:0;box-shadow:none;
+  overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;overscroll-behavior-x:contain;scrollbar-width:none}
+#r-text.paged>.page::-webkit-scrollbar{display:none}
+.paged .mpage{display:block;flex:0 0 100%;width:100%;height:100%;overflow-y:auto;overscroll-behavior-y:contain;scroll-snap-align:center;scroll-snap-stop:always;
+  padding:12px max(3.5vw,10px) 230px}
+.paged .mpage-in{display:flex;flex-direction:column;max-width:760px;min-height:100%;margin:0 auto;background:var(--page);border:1px solid var(--line);border-radius:16px;
+  padding:8px clamp(12px,4vw,30px) 10px;box-shadow:var(--shadow);position:relative}
+.paged .mpage-in::before{content:"";position:absolute;inset:5px;border:1px solid color-mix(in srgb,var(--gold) 40%,transparent);border-radius:12px;pointer-events:none}
+.paged .mhead{display:flex;justify-content:space-between;gap:10px;font:600 12.5px/1.6 var(--ui);color:var(--gold-ink);padding:4px 4px 6px;margin-bottom:6px;
+  border-bottom:1px solid color-mix(in srgb,var(--gold) 45%,transparent)}
+.paged .mfoot{display:block;margin-top:auto;padding-top:12px;text-align:center}
+.paged .mfoot span{display:inline-grid;place-items:center;min-width:36px;height:26px;padding:0 10px;border-radius:13px;border:1px solid var(--gold);
+  color:var(--gold-ink);font:600 13px/1 var(--ui);background:var(--page)}
+.paged .qpg{display:none}
+.paged .qpg.hasmk{display:flex;justify-content:center;margin:0 0 6px}
+.paged .qpg.hasmk::before,.paged .qpg.hasmk::after,.paged .qpg.hasmk>span{display:none}
+#reader.rep .rtext:not(.paged),#reader.rep .paged .mpage{padding-bottom:290px}
+/* أزرار تقليب الصفحات للحاسوب (اللمس يكفيه السحب) */
+.pgnav{display:none}
+@media (hover:hover) and (pointer:fine) and (min-width:600px){
+  .pgnav:not([hidden]){display:grid;place-items:center;position:fixed;top:45%;z-index:4;width:40px;height:64px;border-radius:14px;background:color-mix(in srgb,var(--surface) 85%,transparent);
+    border:1px solid var(--line);color:var(--muted);box-shadow:var(--shadow);opacity:.55;transition:opacity .2s}
+  .pgnav:hover{opacity:1;color:var(--primary)}
+  .pgnav svg{width:22px;height:22px}
+  .pgnav.next{left:10px}.pgnav.next svg{transform:scaleX(-1)}
+  .pgnav.prev{right:10px}
+}
+
+/* الآية التي تُتلى في الاستماع والتكرار */
+/* النص مضبوط الطرفين فتتّسع المسافات بين الكلمات: نظلّل كل كلمة على حدة */
+.w.rp{background:color-mix(in srgb,var(--gold) 24%,transparent);border-radius:6px}
+.veil .w.rp.s-p{background:color-mix(in srgb,var(--gold) 15%,transparent)}
+.mushaf .am.playing{animation:ampulse 1.6s ease-in-out infinite}
+@keyframes ampulse{50%{background:color-mix(in srgb,var(--gold) 15%,transparent)}}
+/* علامة «توقفت هنا» على رقم الآية */
+.am.bm{position:relative;background:color-mix(in srgb,var(--primary) 14%,transparent)}
+.am.bm::after{content:"";position:absolute;top:-.32em;left:50%;width:.42em;height:.5em;transform:translateX(-50%);background:var(--primary);
+  clip-path:polygon(0 0,100% 0,100% 100%,50% 72%,0 100%)}
+
+/* شريط الاستماع في أعلى اللوحة السفلية */
+.repbar{display:flex;align-items:center;gap:6px;padding:6px 8px;margin-bottom:6px;border-radius:14px;background:color-mix(in srgb,var(--gold) 16%,var(--surface));
+  border:1px solid color-mix(in srgb,var(--gold) 45%,transparent);animation:up .2s ease-out}
+.repbar[hidden]{display:none}
+.rp-info{flex:1;display:flex;flex-direction:column;line-height:1.35;overflow:hidden}
+.rp-info b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-info span{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-ctl{display:flex;align-items:center;gap:2px}
+.rp-ctl[hidden]{display:none}
+.rp-ctl .icon svg{width:20px;height:20px}
+.rp-pp{background:var(--gold);color:#2a1e05;border-radius:50%}
+.rp-pp:active{background:var(--gold)}
+#rp-recite{flex:none}
+/* أثناء الاستماع لا حاجة إلى سطر «ما يسمعه منك» ولا زر المحرّك: نوفّر المساحة للنص */
+#reader.rep .dock .heard,#reader.rep .dock .engrow{display:none}
+
+/* نافذة التكرار */
+.rprange{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.rprange label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted);font-weight:500}
+.rpquick{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 4px}
+.rpquick .btn{flex:1 1 auto}
+.seg.five{grid-template-columns:repeat(5,1fr)}
+.rpset{margin:12px 0 14px;gap:14px}
+
+/* نافذة الآية والتفسير */
+.ayh{display:flex;align-items:center;gap:6px}
+.ayh h3{flex:1;text-align:center;margin:0;font-size:17px}
+.ayh .icon:disabled{opacity:.3}
+.ayacts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.ayacts .btn{min-height:46px;padding:8px 10px;font-size:15px}
+.ayacts .btn.on{background:var(--ok-bg);color:var(--primary);border-color:color-mix(in srgb,var(--primary) 40%,transparent)}
+.tafsir{padding:12px 14px;border-radius:16px;background:var(--page);border:1px solid var(--line)}
+.tf-h{display:flex;align-items:center;gap:6px;color:var(--gold-ink);font-size:14px;margin-bottom:4px}
+.tf-h svg{width:18px;height:18px}
+.tf-t p{margin:4px 0;font:17px/2 var(--book);color:var(--ink);text-align:justify}
+.tf-t p.muted{font:14px/1.7 var(--ui);color:var(--muted)}
+.tf-t .linkbtn{display:inline-flex;align-items:center;gap:6px;font-size:13px}
+.tf-t .linkbtn svg{width:16px;height:16px}
+.tf-src{display:block;margin-top:6px;font-size:11.5px;color:var(--muted)}
+
+/* علاماتك في الصفحة الرئيسية */
+#bmarks:empty{display:none}
+.bmc{flex:none;display:flex;align-items:center;gap:8px;padding:7px 12px 7px 10px;border-radius:12px;background:var(--surface);border:1px solid var(--line);color:var(--ink);text-align:start}
+.bmc svg{flex:none;width:18px;height:18px;color:var(--primary)}
+.bmc span{display:flex;flex-direction:column;line-height:1.35}
+.bmc b{font-size:14px}.bmc small{font-size:12px;color:var(--muted)}
+
+/* انتقالات أنعم */
+@keyframes screenin{from{opacity:0;transform:translateY(14px)}}
+@keyframes fadein{from{opacity:0}}
+.screen:not([hidden]){animation:screenin .24s cubic-bezier(.2,.8,.2,1)}
+.authscreen:not([hidden]){animation:fadein .2s ease-out}
+.tab:not([hidden]){animation:fadein .22s ease-out}
+.scrim{animation:fadein .2s ease-out}
+.btn,.icon,.qbtn,.srow,.revc,.bmc,.pgc{transition:transform .12s ease,background-color .2s,opacity .2s}
+.btn:active,.qbtn:active,.revc:active,.bmc:active,.pgc:active{transform:scale(.97)}
+.pgchip{transition:background-color .2s}
