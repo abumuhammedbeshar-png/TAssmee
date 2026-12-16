@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 36; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 37; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -1459,6 +1459,29 @@
     if (veiled) $('#w-peek').onclick = () => { $('#w-big').textContent = R.words[i].disp; $('#w-peek').remove(); };
   }
 
+  /* ---------- مصادر التلاوة: ثلاثة خوادم، إن تعذّر أحدها جُرّب التالي ---------- */
+  // في بعض الشبكات يُحجب خادم أو يتعثّر؛ نبدأ بالخادم الذي نجح آخر مرة على هذا الجهاز
+  const EVERYAYAH = { 'ar.alafasy': 'Alafasy_128kbps', 'ar.husary': 'Husary_64kbps', 'ar.minshawi': 'Minshawy_Murattal_128kbps', 'ar.abdulbasitmurattal': 'Abdul_Basit_Murattal_64kbps', 'ar.mahermuaiqly': 'MaherAlMuaiqly128kbps', 'ar.abdurrahmaansudais': 'Abdurrahmaan_As-Sudais_192kbps', 'ar.saoodshuraym': 'Saood_ash-Shuraym_128kbps' };
+  const QURANCOM = { 'ar.alafasy': 'Alafasy/mp3', 'ar.abdulbasitmurattal': 'AbdulBaset/Murattal/mp3' };
+  const pad3 = (n) => String(n).padStart(3, '0');
+  const hostOf = (u) => { try { return new URL(u).hostname; } catch (e) { return ''; } };
+  function audioSrcs(rec, s, k, g) {
+    const list = [AUDIO(rec, g)];
+    if (EVERYAYAH[rec]) list.push(`https://everyayah.com/data/${EVERYAYAH[rec]}/${pad3(s)}${pad3(k)}.mp3`);
+    if (QURANCOM[rec]) list.push(`https://verses.quran.com/${QURANCOM[rec]}/${pad3(s)}${pad3(k)}.mp3`);
+    const best = store.get('audHost', '');
+    const i = list.findIndex((u) => hostOf(u) === best);
+    if (i > 0) list.unshift(list.splice(i, 1)[0]);
+    return list;
+  }
+  function mkAudio(a) {
+    const au = new Audio();
+    au.preload = 'auto';
+    au.g = a.g; au.srcs = audioSrcs(P.rec, +R.ref, a.k, a.g); au.si = 0; au.errs = [];
+    au.src = au.srcs[0];
+    return au;
+  }
+
   /* ---------- الاستماع والتكرار للحفظ (التلقين) ---------- */
   const P = { on: false, done: false, cont: false, list: [], i: 0, n: 0, loop: 0, each: 1, loops: 1, gap: '0', rate: 1, rec: '', a: null, pre: null, t: 0, wait: false, paused: false };
   const recName = (id) => (RECITERS.find((r) => r[0] === id) || RECITERS[0])[1];
@@ -1502,24 +1525,60 @@
     if (au && au.g === a.g) { try { au.currentTime = 0; } catch (e) { /* ignore */ } }
     else {
       if (au) { try { au.pause(); } catch (e) { /* ignore */ } }
-      au = P.pre && P.pre.g === a.g ? P.pre : new Audio(AUDIO(P.rec, a.g));
-      au.g = a.g;
+      au = P.pre && P.pre.g === a.g ? P.pre : mkAudio(a);
       P.pre = null;
+      // جُهّزت قبل أن نعرف أيّ خادم يعمل: إن لم يصلها شيء بعد فلتبدأ من الخادم الذي نجح
+      if (au.readyState < 1 && !au.used && hostOf(au.srcs[au.si]) !== store.get('audHost', '')) { au.srcs = audioSrcs(P.rec, +R.ref, a.k, a.g); au.si = 0; au.src = au.srcs[0]; }
     }
     P.a = au; P.paused = false; P.last = a;
     au.playbackRate = P.rate;
     au.onended = () => { if (P.a === au && P.on) repAfter(au.duration); };
-    au.onerror = () => { if (P.a === au && P.on) { repStop(); toast('تعذّر تشغيل التلاوة. تحقّق من اتصالك بالإنترنت.', 3500); } };
+    // خادم لا يجيب أو يرفض: ننتقل إلى التالي. الخطأ ورفض التشغيل يصلان معاً لمحاولة واحدة، فنعدّها مرة واحدة
+    const next = (why, si) => {
+      if (P.a !== au || !P.on || si !== au.si) return;
+      clearTimeout(au.to);
+      au.errs.push(hostOf(au.srcs[au.si]) + ':' + why);
+      if (au.si + 1 < au.srcs.length) {
+        au.si++;
+        au.src = au.srcs[au.si];
+        attempt();
+        return;
+      }
+      console.warn('audio failed:', au.errs.join(' | '));
+      repStop();
+      heardBar('<b>تعذّر تحميل التلاوة</b><br><small>لم يصل التطبيق إلى خوادم التلاوة من هذا الاتصال. تأكد أن الإنترنت يعمل، أو جرّب شبكة أخرى (واي فاي أو بيانات الجوال)، أو قارئاً آخر من الإعدادات</small>', 'bad');
+      R.holdBar = Date.now() + 6000;
+      buzz(60);
+    };
+    const attempt = () => {
+      const si = au.si;
+      P.loading = true; repBar();
+      clearTimeout(au.to);
+      // لم يبدأ الخادم بإرسال التلاوة خلال ١٢ ثانية: نجرّب غيره (الاتصال البطيء الذي بدأ يرسل لا يُقطع)
+      au.to = setTimeout(() => { if (au.readyState < 1) next('timeout', si); }, 12000);
+      const pr = au.play();
+      if (pr && pr.catch) pr.catch((e) => {
+        if (P.a !== au || !P.on || (e && e.name === 'AbortError')) return;
+        if (e && e.name === 'NotAllowedError') { clearTimeout(au.to); P.loading = false; P.paused = true; repBar(); return; } // المتصفح يريد لمسة لبدء الصوت
+        next((e && e.name) || 'play', si);
+      });
+    };
+    au.onerror = () => next('err' + (au.error ? au.error.code : ''), au.si);
+    au.onwaiting = () => { if (P.a === au && P.on) { P.loading = true; repBar(); } };
+    au.onplaying = () => {
+      if (P.a !== au) return;
+      clearTimeout(au.to); P.loading = false; repBar();
+      const h = hostOf(au.currentSrc || au.src);
+      if (h && store.get('audHost', '') !== h) store.set('audHost', h);
+    };
     markAyah(a);
-    const pr = au.play();
-    if (pr && pr.catch) pr.catch((e) => {
-      if (P.a !== au || !P.on || (e && e.name === 'AbortError')) return;
-      if (e && e.name === 'NotAllowedError') { P.paused = true; repBar(); return; } // المتصفح يريد لمسة لبدء الصوت
-      repStop(); toast('تعذّر تشغيل التلاوة. تحقّق من اتصالك بالإنترنت.', 3500);
-    });
+    // سبق تحميلها مسبقاً وتعذّر خادمها الأول: نبدأ من التالي مباشرة
+    if (au.error && au.si + 1 < au.srcs.length && !au.used) { au.errs.push(hostOf(au.srcs[au.si]) + ':pre'); au.si++; au.src = au.srcs[au.si]; }
+    au.used = true;
+    attempt();
     // نجهّز الآية التالية كي لا تنقطع التلاوة بين الآيات
     const nx = repPeek();
-    if (nx && nx.g !== a.g && (!P.pre || P.pre.g !== nx.g)) { const pa = new Audio(); pa.preload = 'auto'; pa.src = AUDIO(P.rec, nx.g); pa.g = nx.g; P.pre = pa; }
+    if (nx && nx.g !== a.g && (!P.pre || P.pre.g !== nx.g)) P.pre = mkAudio(nx);
     repBar(); mediaMeta(a);
   }
   function repAfter(dur) {
@@ -1554,8 +1613,8 @@
   function repStop() {
     clearTimeout(P.t);
     const was = P.on || P.done;
-    if (P.a) { try { P.a.pause(); } catch (e) { /* ignore */ } }
-    Object.assign(P, { on: false, done: false, a: null, pre: null, wait: false, paused: false });
+    if (P.a) { clearTimeout(P.a.to); try { P.a.pause(); } catch (e) { /* ignore */ } }
+    Object.assign(P, { on: false, done: false, a: null, pre: null, wait: false, paused: false, loading: false });
     if (was) { if (R.rp) markAyah(null); mediaClear(); }
     repHide();
   }
@@ -1568,7 +1627,7 @@
       else P.a.play().catch(() => {});
     } else {
       P.paused = true; clearTimeout(P.t);
-      if (P.a) { try { P.a.pause(); } catch (e) { /* ignore */ } }
+      if (P.a) { clearTimeout(P.a.to); try { P.a.pause(); } catch (e) { /* ignore */ } }
     }
     repBar();
     try { navigator.mediaSession.playbackState = P.paused ? 'paused' : 'playing'; } catch (e) { /* ignore */ }
@@ -1584,7 +1643,7 @@
     if (!P.on) return;
     const a = P.wait ? P.last : P.list[P.i];
     if (!a) return;
-    $('#rp-t').textContent = P.wait ? `ردّد الآية ${AR(a.k)} الآن…` : `الآية ${AR(a.k)}${P.paused ? ' · متوقّف' : ''}`;
+    $('#rp-t').textContent = P.wait ? `ردّد الآية ${AR(a.k)} الآن…` : `الآية ${AR(a.k)}${P.paused ? ' · متوقّف' : P.loading ? ' · جارٍ تحميل التلاوة…' : ''}`;
     const bits = [];
     if (P.each > 1) bits.push(`المرة ${AR(P.wait ? (P.n || P.each) : P.n + 1)} من ${AR(P.each)}`);
     if (P.loops !== 1 && P.list.length > 1) bits.push(P.loops ? `الجولة ${AR(Math.min(P.loop + 1, P.loops))} من ${AR(P.loops)}` : `الجولة ${AR(P.loop + 1)}`);
