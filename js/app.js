@@ -8,7 +8,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
   const AR = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const BUILD = 35; // رقم إصدار التطبيق، يظهر في الإعدادات
+  const BUILD = 36; // رقم إصدار التطبيق، يظهر في الإعدادات
   const API = 'https://api.alquran.cloud/v1';
   const AUDIO = (ed, n) => `https://cdn.islamic.network/quran/audio/128/${ed}/${n}.mp3`;
   const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -26,7 +26,9 @@
     get(k, d) { try { const v = localStorage.getItem('tasmee:' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem('tasmee:' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
   };
-  const DEF = { strict: 'mid', strictBook: 'mid', font: 28, reciter: 'ar.alafasy', lang: 'ar-SA', goal: 150, hidden: false, theme: 'auto', engine: 'auto', server: '', onErr: 'stop', errAlert: 'both', harakat: 'off', view: 'page', paper: 'def', rpEach: '3', rpLoops: '1', rpGap: '0', rpRate: '1' };
+  const DEF = { strict: 'mid', strictBook: 'mid', font: 28, reciter: 'ar.alafasy', lang: 'ar-SA', goal: 150, hidden: false, theme: 'auto', engine: 'auto', server: '', onErr: 'stop', errAlert: 'both', harakat: 'off', view: 'page', paper: 'def', rpEach: '3', rpLoops: '1', rpGap: '0', rpRate: '1', tap: 'word', lp: 'ayah', edge: 'bar', pinch: 'on' };
+  // خيارات «العرض واللمس» وقيمها الافتراضية (لزر «استعادة الإعدادات الافتراضية»)
+  const DISP = ['view', 'paper', 'theme', 'font', 'tap', 'lp', 'edge', 'pinch'];
   const STORED = store.get('settings', {});
   const S = Object.assign({}, DEF, STORED);
   // من كان على «ترتيل · الجهاز» افتراضياً (دون أن يختاره بنفسه) ينتقل إلى «تلقائي»
@@ -287,7 +289,7 @@
   let toastT = 0;
   function toast(msg, ms) {
     const t = $('#toast');
-    const dock = !$('#quiz').hidden ? $('#qz-foot') : !$('#reader').hidden ? $('#reader .dock') : $('#bookview').hidden ? $('.tabbar') : null;
+    const dock = !$('#quiz').hidden ? $('#qz-foot') : !$('#reader').hidden ? (R.imm ? null : $('#reader .dock')) : $('#bookview').hidden ? $('.tabbar') : null;
     t.style.bottom = (dock ? dock.offsetHeight + 14 : 24) + 'px';
     t.textContent = msg; t.classList.add('on');
     clearTimeout(toastT);
@@ -298,6 +300,8 @@
     if (!$('#sheet').hidden) closeSheet();
     $('#sheet-body').innerHTML = html;
     $('#sheet').hidden = false;
+    const card = $('#sheet .sheet-card');
+    if (card) card.scrollTop = 0; // نافذة جديدة تبدأ من أعلاها
     sheetOnClose = onClose || null;
     return $('#sheet-body');
   }
@@ -654,7 +658,7 @@
     R.sess = new M.Session(built.words, { strictness: effStrict(o.kind), uthmani: o.kind === 'quran', stop: S.onErr !== 'go' });
     const box = $('#r-text');
     box.innerHTML = `<div class="page" dir="${o.dir || 'rtl'}">${built.html}</div>`;
-    applyView();
+    applyView(); applyTouch(); setImmersive(false, true);
     $('#r-listen').hidden = o.kind !== 'quran' || !built.ayahs.length;
     R.els = [];
     for (const el of $$('.w', box)) R.els[+el.dataset.i] = el;
@@ -692,7 +696,7 @@
     paintAll(); updateStats(); paintBmarks();
     box.scrollTop = 0;
     requestAnimationFrame(() => { scrollToCur(true); updatePgChip(); });
-    if (window.Guide) { Guide.tips('reader', { kind: o.kind }); if (o.kind === 'quran' && !$('#r-engrow').hidden) Guide.tips('engswitch'); if (built.pages.length) Guide.tips('pages'); if (o.kind === 'quran') Guide.tips('mushaf35', { paged: R.paged }); }
+    if (window.Guide) { Guide.tips('reader', { kind: o.kind }); if (o.kind === 'quran' && !$('#r-engrow').hidden) Guide.tips('engswitch'); if (built.pages.length) Guide.tips('pages'); if (o.kind === 'quran') { Guide.tips('mushaf35', { paged: R.paged }); Guide.tips('touch36'); } }
   }
 
   /* ---------- عرض الصفحات: صفحة من المصحف في كل شاشة، تُقلَّب بالسحب ---------- */
@@ -749,6 +753,172 @@
       setView(b.dataset.v);
     });
   }
+  /* ---------- نافذة «العرض واللمس» ---------- */
+  const EDGE_OPTS = [
+    ['bar', 'إخفاء الأزرار وإظهارها', 'نقرة على أي حافة تخفي الشريطين فتقرأ بملء الشاشة، ونقرة أخرى تعيدهما'],
+    ['page', 'تقليب الصفحة', 'الحافة اليسرى للصفحة التالية، واليمنى للسابقة'],
+    ['none', 'لا شيء', ''],
+  ];
+  function openDisplay(back) {
+    const seg = (k, opts, cls) => `<div class="seg ${cls || ''}" data-k="${k}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${String(S[k]) === v}">${l}</button>`).join('')}</div>`;
+    const body = openSheet(`<div class="shead">${back ? '<button class="icon sm" type="button" id="dp-back" aria-label="رجوع إلى الإعدادات"><svg><use href="#i-back"/></svg></button>' : ''}<h3>العرض واللمس</h3></div>
+      <div class="set dpset">
+        <h4 class="dph">المصحف</h4>
+        <div class="field"><span>عرض المصحف <small>· «صفحةً صفحة» كالمصحف: تقلّب الصفحات بالسحب، ويقلّبها التطبيق وحده وأنت تسمّع</small></span>${seg('view', [['page', 'صفحةً صفحة'], ['scroll', 'نص متصل']], 'two')}</div>
+        <div class="field"><span>لون الصفحة</span>${seg('paper', [['def', 'أبيض'], ['cream', 'ورقي'], ['sepia', 'عتيق']], 'paper')}</div>
+        <div class="field"><span>المظهر</span>${seg('theme', [['auto', 'تلقائي'], ['light', 'فاتح'], ['dark', 'داكن']])}</div>
+        <label class="field"><span>حجم الخط: <b id="dp-fv">${AR(S.font)}</b> <small>· أو قرّب إصبعيك على النص وباعدهما</small></span><input type="range" id="dp-font" min="20" max="44" step="1" value="${S.font}"></label>
+        <h4 class="dph">اللمس</h4>
+        <div class="tzmap" aria-hidden="true">
+          <svg viewBox="0 0 120 150"><rect x="20" y="4" width="80" height="142" rx="12" fill="var(--page)" stroke="var(--ink)" stroke-width="3"/>
+            <rect x="21.5" y="16" width="9" height="118" fill="color-mix(in srgb,var(--primary) 18%,transparent)"/><rect x="89.5" y="16" width="9" height="118" fill="color-mix(in srgb,var(--primary) 18%,transparent)"/>
+            <g stroke="var(--rule)" stroke-width="4" stroke-linecap="round"><path d="M38 30h44M38 44h44M38 72h44M38 86h44M38 100h30"/></g>
+            <rect x="36" y="52" width="48" height="12" rx="4" fill="color-mix(in srgb,var(--gold) 35%,transparent)"/>
+            <g font-family="sans-serif" font-size="11" font-weight="700" text-anchor="middle"><circle cx="60" cy="58" r="8" fill="var(--gold)"/><text x="60" y="62" fill="#2a1e05">١</text>
+              <circle cx="26" cy="118" r="8" fill="var(--primary)"/><text x="26" y="122" fill="var(--primary-ink)">٢</text><circle cx="94" cy="118" r="8" fill="var(--primary)"/><text x="94" y="122" fill="var(--primary-ink)">٢</text>
+              <circle cx="60" cy="118" r="8" fill="var(--hint)"/><text x="60" y="122" fill="#fff">٣</text></g></svg>
+          <ol><li><i class="n1">١</i>الكلمة والآية</li><li><i class="n2">٢</i>حافتا الشاشة</li><li><i class="n3">٣</i>التكبير بإصبعين</li></ol>
+        </div>
+        <div class="field"><span><i class="tzn n1">١</i>نقرة على كلمة تفتح</span>${seg('tap', [['word', 'الكلمة'], ['ayah', 'الآية'], ['none', 'لا شيء']])}</div>
+        <div class="field"><span><i class="tzn n1">١</i>ضغطة مطوّلة على كلمة تفتح</span>${seg('lp', [['ayah', 'الآية'], ['word', 'الكلمة'], ['none', 'لا شيء']])}</div>
+        <div class="field"><span><i class="tzn n2">٢</i>النقر على حافة الشاشة <small>· شريط ضيّق على يمين الشاشة ويسارها</small></span>
+          <div class="ropts" data-k="edge">${EDGE_OPTS.map(([v, t, d]) => `<button type="button" class="ropt" data-v="${v}" aria-pressed="${S.edge === v}"><i class="rdot"></i><span><b>${t}</b>${d ? `<small>${d}</small>` : ''}</span></button>`).join('')}</div></div>
+        <button type="button" class="engtog" id="dp-pinch" aria-pressed="${S.pinch !== 'off'}"><span class="tx"><b><i class="tzn n3">٣</i>التكبير بإصبعين</b><span>قرّب إصبعيك على النص أو باعدهما لتصغير الخط أو تكبيره، في عرض الصفحات والنص المتصل</span></span><span class="sw" aria-hidden="true"></span></button>
+        <p class="note">رقم الآية يفتح نافذة الآية دائماً: الاستماع والتكرار والتفسير والعلامة.</p>
+        <button type="button" class="linkbtn dpreset" id="dp-reset">استعادة الإعدادات الافتراضية</button>
+      </div>`);
+    const apply = (k) => {
+      if (k === 'view') setView(S.view);
+      else if (k === 'font') { $('#dp-font', body).value = S.font; $('#dp-fv', body).textContent = AR(S.font); }
+      applyTouch();
+    };
+    $$('.seg', body).forEach((sg) => sg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-v]');
+      if (!b) return;
+      S[sg.dataset.k] = b.dataset.v;
+      $$('[data-v]', sg).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      saveSettings(); apply(sg.dataset.k);
+    }));
+    $$('.ropt', body).forEach((b) => { b.onclick = () => { S.edge = b.dataset.v; $$('.ropt', body).forEach((x) => x.setAttribute('aria-pressed', String(x === b))); saveSettings(); if (S.edge !== 'bar') setImmersive(false); }; });
+    $('#dp-pinch', body).onclick = (e) => { const b = e.currentTarget; S.pinch = S.pinch === 'off' ? 'on' : 'off'; b.setAttribute('aria-pressed', String(S.pinch !== 'off')); saveSettings(); applyTouch(); };
+    $('#dp-font', body).oninput = (e) => { S.font = +e.target.value; $('#dp-fv', body).textContent = AR(S.font); saveSettings(); };
+    $('#dp-reset', body).onclick = () => {
+      for (const k of DISP) S[k] = DEF[k];
+      saveSettings(); setView(S.view); setImmersive(false); applyTouch();
+      toast('أُعيدت خيارات العرض واللمس إلى أصلها');
+      openDisplay(back);
+    };
+    if (back) $('#dp-back', body).onclick = () => openSettings();
+  }
+
+  /* ---------- اللمس في شاشة التسميع: النقرة، والضغطة المطوّلة، وحافة الشاشة، والتكبير بإصبعين ---------- */
+  const EDGE_W = 28; // عرض شريط الحافة بالبكسل
+  function applyTouch() {
+    const t = $('#r-text');
+    t.classList.toggle('nosel', S.lp !== 'none');
+    t.classList.toggle('pinchz', S.pinch !== 'off');
+  }
+  /** القراءة بملء الشاشة: يختفي الشريطان العلوي والسفلي، ويبقى زر ميكروفون صغير */
+  function setImmersive(on, quiet) {
+    on = !!on && !$('#reader').hidden;
+    if (!!R.imm === on) return;
+    R.imm = on;
+    const rd = $('#reader');
+    if (on) rd.style.setProperty('--rbh', $('#reader .rbar').offsetHeight + $('#reader .pline').offsetHeight + 'px');
+    rd.classList.toggle('imm', on);
+    if (on && !quiet) {
+      const n = store.get('immTip', 0) || 0;
+      if (n < 3) { store.set('immTip', n + 1); toast('بملء الشاشة · انقر حافة الشاشة لإظهار الأزرار', 2800); }
+    }
+  }
+  /** ما تفتحه النقرة أو الضغطة المطوّلة على كلمة */
+  function openFor(act, i) {
+    if (act === 'none' || !R.sess) return;
+    if (act === 'ayah' && R.kind === 'quran') { const a = ayahOf(i); if (a) { ayahSheet(a.k); return; } }
+    wordSheet(i);
+  }
+  function edgeTap(dir) {
+    if (S.edge === 'bar') { setImmersive(!R.imm); return; }
+    if (S.edge !== 'page') return;
+    if (R.paged) { turnPage(dir); return; }
+    const box = $('#r-text');
+    box.scrollBy({ top: dir * box.clientHeight * 0.8, behavior: calm() ? 'auto' : 'smooth' });
+  }
+  function bindTouch() {
+    const box = $('#r-text');
+    // الضغطة المطوّلة
+    let lpT = 0, lpXY = null;
+    const lpClear = () => { if (lpT) { clearTimeout(lpT); lpT = 0; } };
+    box.addEventListener('pointerdown', (e) => {
+      lpClear();
+      if (S.lp === 'none' || e.button > 0 || !R.sess) return;
+      const t = e.target.closest('.w, .am');
+      if (!t) return;
+      lpXY = [e.clientX, e.clientY];
+      lpT = setTimeout(() => {
+        lpT = 0;
+        R.lpEat = 1; // رفع الإصبع بعدها يولّد نقرة على ما تحته (خلفية النافذة التي فُتحت): نبتلعها
+        buzz(20);
+        if (t.classList.contains('am')) { if (R.kind === 'quran') ayahSheet(+t.dataset.k); }
+        else openFor(S.lp, +t.dataset.i);
+      }, 480);
+    });
+    box.addEventListener('pointermove', (e) => { if (lpT && lpXY && Math.hypot(e.clientX - lpXY[0], e.clientY - lpXY[1]) > 10) lpClear(); }, { passive: true });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) box.addEventListener(ev, lpClear, { passive: true });
+    box.addEventListener('contextmenu', (e) => { if (S.lp !== 'none' && e.target.closest('.w, .am')) e.preventDefault(); });
+    document.addEventListener('pointerup', () => { if (R.lpEat === 1) R.lpEat = Date.now() + 450; }, true);
+    document.addEventListener('pointercancel', () => { if (R.lpEat === 1) R.lpEat = 0; }, true);
+    document.addEventListener('click', (e) => {
+      if (!R.lpEat) return;
+      const eat = R.lpEat === 1 || Date.now() < R.lpEat;
+      R.lpEat = 0;
+      if (eat) { e.stopPropagation(); e.preventDefault(); }
+    }, true);
+    // التكبير بإصبعين: أثناء الحركة نكبّر الصورة تكبيراً مرئياً خفيفاً (سريع حتى في البقرة)،
+    // وعند رفع الإصبعين يُعتمد حجم الخط نفسه مرة واحدة، وتبقى الكلمة التي أعلى الشاشة في مكانها
+    let pz = null, pzRaf = 0;
+    const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const anchorEl = () => {
+      const sc = R.paged ? secOf(shownPage()) : box;
+      if (!sc) return null;
+      const top = sc.getBoundingClientRect().top + 8;
+      let best = null;
+      for (const el of $$('.w', sc)) { const r = el.getBoundingClientRect(); if (r.bottom > top) { best = el; break; } }
+      return best && { el: best, sc, off: best.getBoundingClientRect().top - sc.getBoundingClientRect().top };
+    };
+    box.addEventListener('touchstart', (e) => {
+      if (S.pinch === 'off' || e.touches.length !== 2) return;
+      lpClear();
+      const sec = R.paged ? secOf(shownPage()) : null;
+      const tgt = sec ? $('.mpage-in', sec) : $('.page', box);
+      if (!tgt) return;
+      const r = tgt.getBoundingClientRect();
+      const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2, my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      tgt.style.transformOrigin = `${mx - r.left}px ${my - r.top}px`;
+      tgt.style.willChange = 'transform';
+      pz = { d0: dist(e.touches) || 1, f0: S.font, z: S.font, a: anchorEl(), tgt };
+    }, { passive: true });
+    box.addEventListener('touchmove', (e) => {
+      if (!pz || e.touches.length !== 2) return;
+      pz.z = clamp(pz.f0 * (dist(e.touches) / pz.d0), 20, 44);
+      if (pzRaf) return;
+      pzRaf = requestAnimationFrame(() => { pzRaf = 0; if (pz) pz.tgt.style.transform = `scale(${(pz.z / pz.f0).toFixed(3)})`; });
+    }, { passive: true });
+    const pzEnd = (e) => {
+      if (!pz || e.touches.length >= 2) return;
+      const { tgt, a } = pz, f = Math.round(pz.z);
+      pz = null;
+      if (pzRaf) { cancelAnimationFrame(pzRaf); pzRaf = 0; }
+      tgt.style.transform = ''; tgt.style.transformOrigin = ''; tgt.style.willChange = '';
+      if (f === S.font) return;
+      S.font = f; saveSettings();
+      if (a && a.el.isConnected) a.sc.scrollTop += a.el.getBoundingClientRect().top - a.sc.getBoundingClientRect().top - a.off;
+      toast('حجم الخط ' + AR(f), 1200);
+    };
+    box.addEventListener('touchend', pzEnd, { passive: true });
+    box.addEventListener('touchcancel', pzEnd, { passive: true });
+  }
+
   /** بدّل بين عرض الصفحات والعرض المتصل دون أن يضيع موضع القارئ */
   function setView(v) {
     const keep = R.sess && (R.listener || R.sess.pos > 0) ? null : (R.paged ? shownPage() : R.pgView);
@@ -806,7 +976,9 @@
       <div class="pglegend"><span><i class="d e"></i>أخطأت فيها</span><span><i class="d ok"></i>أتقنتها</span><span><i class="d"></i>لم تُسمَّع</span></div>
       <div id="pg-act" class="pgact"></div>
       ${X.from ? '<button class="btn ghost wide" id="pg-full" type="button">افتح السورة كاملة</button>' : ''}
-      <div class="field pgview"><span>طريقة العرض</span>${viewSeg()}</div>`);
+      <div class="field pgview"><span>طريقة العرض</span>${viewSeg()}</div>
+      <button class="linkbtn" type="button" id="pg-disp">كل خيارات العرض واللمس</button>`);
+    $('#pg-disp').onclick = () => openDisplay(false);
     bindViewSeg(body);
     // المعروض الآن هو هذه الصفحة وحدها (سورة في صفحة واحدة، أو صفحة فُتحت وحدها)
     const alone = (p) => R.pages.length === 1 && R.pages[0].p === p;
@@ -840,7 +1012,7 @@
   }
 
   function closeReader() {
-    stopListening(); stopAudio();
+    stopListening(); stopAudio(); setImmersive(false, true);
     if (R.sess) saveResume({ done: !!R.finished });
     const saved = R.sess && R.sess.stats().judged ? saveSession() : Promise.resolve();
     $('#reader').hidden = true;
@@ -897,7 +1069,7 @@
     }
     const bb = box.getBoundingClientRect();
     const r = el.getBoundingClientRect();
-    const bottom = window.innerHeight - $('#reader .dock').offsetHeight - 24;
+    const bottom = window.innerHeight - (R.imm ? 90 : $('#reader .dock').offsetHeight) - 24;
     if (r.top < bb.top + 30 || r.bottom > bottom) {
       const target = box.scrollTop + (r.top - bb.top) - (bottom - bb.top) * 0.35;
       box.scrollTo({ top: Math.max(0, target), behavior: instant ? 'auto' : 'smooth' });
@@ -1004,6 +1176,7 @@
     if (res.error != null) {
       // نُبّه إليه أثناء العبارة نفسها: يبقى التنبيه الأول كما هو
       if (res.quiet) { R.log = ''; return; }
+      setImmersive(false); // يرى رسالة الخطأ وزر التلقين
       buzz(res.again ? [120, 60, 120] : [160, 80, 160]);
       if (S.errAlert !== 'vib') beep();
       const heard = res.heard ? ` · سمعتُ: «${esc(res.heard)}»` : ' · لم أسمعها';
@@ -1030,6 +1203,10 @@
     const b = $('#r-mic');
     b.classList.toggle('on', on);
     b.classList.toggle('busy', busy);
+    const fm = $('#r-fmic');
+    fm.classList.toggle('on', on); fm.classList.toggle('busy', busy);
+    fm.setAttribute('aria-label', on ? 'أوقف الاستماع' : 'ابدأ التسميع');
+    $('use', fm).setAttribute('href', on || busy ? '#i-stop' : '#i-mic');
     b.setAttribute('aria-label', on ? 'أوقف الاستماع' : busy ? 'إلغاء' : 'ابدأ التسميع');
     $('use', b).setAttribute('href', on || busy ? '#i-stop' : '#i-mic');
     if (on && !R.log && !$('#r-heard').classList.contains('bad')) { const h = $('#r-heard'), e = engineFor(R.kind); h.textContent = e === 'browser' ? 'أستمع إليك…' : e === 'tilawa' ? 'أستمع إليك… «تلاوة» يتابعك كلمةً كلمة' : 'أستمع إليك… يظهر التصحيح بعد كل وقفة قصيرة'; h.classList.remove('on'); }
@@ -1310,7 +1487,7 @@
     if (!R.sess || R.kind !== 'quran') return;
     const list = R.ayahs.filter((a) => a.k >= o.from && a.k <= o.to);
     if (!list.length) return;
-    stopListening(); repStop();
+    stopListening(); repStop(); setImmersive(false); // أزرار الاستماع في اللوحة السفلية
     Object.assign(P, { on: true, done: false, cont: !!o.cont, list, i: 0, n: 0, loop: 0, each: Math.max(1, +o.each || 1), loops: Math.max(0, +o.loops || 0), gap: String(o.gap || '0'), rate: +o.rate || 1, rec: o.rec || S.reciter, paused: false, wait: false });
     $('#r-rep').hidden = false; $('.rp-ctl').hidden = false; $('#rp-recite').hidden = true;
     $('#reader').classList.add('rep');
@@ -1368,6 +1545,7 @@
     if (cont) { repHide(); return; }
     // انتهى التكرار: الخطوة التالية أن يسمّع ما ردّده من حفظه
     P.from = first.k;
+    setImmersive(false);
     $('.rp-ctl').hidden = true; $('#rp-recite').hidden = false;
     $('#rp-t').textContent = 'أتممت التكرار';
     $('#rp-s').textContent = 'اختبر حفظك الآن لما ردّدته';
@@ -2325,15 +2503,12 @@
       <div class="field"><span>دقّة تصحيح الكتب <small>· المتساهلة تقبل اختلاف حرفين في الكلمة الطويلة، والمتوسطة حرفاً واحداً في الكلمة من أربعة أحرف فأكثر، والصارمة لا تقبل اختلاف حرف إلا في الكلمات الطويلة جداً</small></span>${seg('strictBook', [['low', 'متساهلة'], ['mid', 'متوسطة'], ['high', 'صارمة']])}</div>
       <div class="field"><span>عند الخطأ <small>· «توقّف» ينبّهك فور الخطأ ولا يتقدّم حتى تعيد الكلمة صحيحة، كما يفعل المعلّم. «تابع» يسجّل الخطأ ويكمل معك</small></span>${seg('onErr', [['stop', 'توقّف حتى أصحّح'], ['go', 'تابع وسجّل الخطأ']])}</div>
       <div class="field"><span>تنبيه الخطأ</span>${seg('errAlert', [['both', 'صوت واهتزاز'], ['vib', 'اهتزاز فقط']])}</div>
-      <label class="field"><span>حجم الخط: <b id="st-fv">${AR(S.font)}</b></span><input type="range" id="st-font" min="20" max="44" step="1" value="${S.font}"></label>
+      <button class="engtog dpbtn" type="button" id="st-disp"><svg><use href="#i-quran"/></svg><span class="tx"><b>العرض واللمس</b><span>صفحةً صفحة، لون الصفحة، المظهر، حجم الخط، وما تفتحه النقرة والضغطة المطوّلة وحافة الشاشة</span></span><svg class="go"><use href="#i-back"/></svg></button>
       <label class="field"><span>القارئ</span><select id="st-rec">${opt(RECITERS, S.reciter)}</select></label>
       <div class="field"><span>محرّك التعرّف على التلاوة</span>${seg('engine', [['auto', 'تلقائي'], ['ctc', 'المعلّم · على الجهاز'], ...(tlSupported() || S.engine === 'tilawa' ? [['tilawa', 'تلاوة · على الجهاز (جديد)']] : []), ['browser', 'المتصفح · فوري'], ['server', 'خادم خاص']].filter(([v]) => v === 'auto' || engOn(v)), 'two')}<div id="eng-panel" class="engpanel"></div></div>
       <div class="field"><span>«المعلّم» بالإنترنت ودونه</span><div id="off-panel" class="engpanel"></div></div>
       <label class="field"><span>لهجة تعرّف المتصفح</span><select id="st-lang">${opt(DIALECTS, S.lang)}</select></label>
       <label class="field"><span>الهدف اليومي (عدد الكلمات)</span><input type="number" id="st-goal" min="10" step="10" inputmode="numeric" value="${S.goal}"></label>
-      <div class="field"><span>المظهر</span>${seg('theme', [['auto', 'تلقائي'], ['light', 'فاتح'], ['dark', 'داكن']])}</div>
-      <div class="field"><span>لون صفحة المصحف</span>${seg('paper', [['def', 'أبيض'], ['cream', 'ورقي'], ['sepia', 'عتيق']], 'paper')}</div>
-      <div class="field"><span>عرض المصحف <small>· «صفحةً صفحة» كالمصحف: تقلّب الصفحات بالسحب يميناً ويساراً، ويقلّبها التطبيق وحده وأنت تسمّع</small></span>${seg('view', [['page', 'صفحةً صفحة'], ['scroll', 'نص متصل']], 'two')}</div>
       <div class="field"><span>إصدار التطبيق: <b>${AR(BUILD)}</b></span>
         <button class="btn ghost sm" type="button" id="st-upd"><svg><use href="#i-redo"/></svg>تحقّق من وجود تحديث</button>
         <small>يجلب أحدث نسخة من الموقع ويعيد تشغيل التطبيق. لا يحذف كتبك ولا تقدّمك.</small></div>
@@ -2351,7 +2526,6 @@
       saveSettings();
       if (sg.dataset.k === 'engine') { S.engineChosen = true; store.set('settings', S); if (R.listener) stopListening(); freeOtherEngine(); renderEngPanel(); renderEngPill(); }
       if (sg.dataset.k === 'strict') { S.strictChosen = true; store.set('settings', S); }
-      if (sg.dataset.k === 'view') setView(S.view);
       if (sg.dataset.k === 'harakat' && S.harakat === 'on') {
         R.harakatWarned = false;
         if (engOn('ctc') && ctcSupported() && engineFor('quran') !== 'ctc') toast('تتبّع الحركات يعمل مع «المعلّم» فقط. بدّل إليه من «محرّك التعرّف» أدناه أو من زر «المحرّك»', 5000);
@@ -2360,7 +2534,7 @@
     renderEngPanel();
     renderOffPanel();
     offlineCheck().then(renderOffPanel);
-    $('#st-font').oninput = (e) => { S.font = +e.target.value; $('#st-fv').textContent = AR(S.font); saveSettings(); };
+    $('#st-disp').onclick = () => openDisplay(true);
     $('#st-rec').onchange = (e) => { S.reciter = e.target.value; saveSettings(); };
     $('#st-lang').onchange = (e) => { S.lang = e.target.value; saveSettings(); if (R.kind === 'quran') R.lang = S.lang; };
     $('#st-goal').onchange = (e) => { S.goal = clamp(parseInt(e.target.value, 10) || DEF.goal, 10, 100000); saveSettings(); if (!$('#tab-progress').hidden) renderProgress(); };
@@ -3096,10 +3270,14 @@
     });
     $('#r-text').addEventListener('click', (e) => {
       const am = e.target.closest('.am');
+      // حافة الشاشة: شريط ضيّق يميناً ويساراً (الأيسر للتالية كما في المصحف)
+      if (!am && S.edge !== 'none' && (e.clientX < EDGE_W || e.clientX > innerWidth - EDGE_W)) { edgeTap(e.clientX < EDGE_W ? 1 : -1); return; }
       if (am) { if (R.kind === 'quran') ayahSheet(+am.dataset.k); return; }
       const w = e.target.closest('.w');
-      if (w && R.sess) wordSheet(+w.dataset.i);
+      if (w && R.sess) openFor(S.tap, +w.dataset.i);
     });
+    $('#r-fmic').onclick = () => { if (R.listener) stopListening(); else startListening(); };
+    bindTouch();
     document.addEventListener('visibilitychange', () => { if (document.hidden) parkSession(); });
     window.addEventListener('pagehide', parkSession);
   }
